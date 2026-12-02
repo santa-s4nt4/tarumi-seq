@@ -1,7 +1,7 @@
 import * as mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { elevatedLineFeature, railLineZOffsetWithClearance, createLineProgress } from './rail-elevation.js';
-import { JourneyCamera, cameraEye } from './journey-camera.js';
+import { JourneyCamera, cameraEye, FORWARD_ZOOM, BIRD_ZOOM, PHONE_ZOOM_OFFSET } from './journey-camera.js';
 import { createLineMap, trainMarkerButton } from './line-map.js';
 import { fadeMapTheme } from './theme.js';
 import { overviewPadding, overviewRightEdge, easeCamera } from './menu-motion.js';
@@ -13,6 +13,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
   const fallback = document.getElementById('line-map');
   const line = createLineMap(fallback, profile, stations, river, onSelect);
   const camera = new JourneyCamera();
+  const phoneLayout = matchMedia('(max-width:760px), (pointer:coarse) and (max-width:1024px)');
   const progressAt = createLineProgress(profile), mapElement = document.getElementById('map');
   const first = stations.find(station => station.order === 9), last = stations.find(station => station.order === 19);
   const section = profile.section(first.s, last.s);
@@ -80,6 +81,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
     const p = latest.position;
     if (lastS !== undefined && Math.abs(p.s - lastS) > 200) camera.reset();
     const moved = p.s !== lastS;
+    camera.zoomOffset = phoneLayout.matches ? PHONE_ZOOM_OFFSET : 0;
     const view = camera.at({ profile, s: p.s, direction: latest.direction, height: visibleHeight,
       sampleElevation: terrainHeight, now, elapsed });
     // A temporarily taller drawing buffer is clipped around the visible map.
@@ -120,7 +122,8 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
     altitude(marker, p.s);
     if (marker.getElement().hidden) marker.getElement().hidden = false;
     const mode = camera.targetBird ? 'bird' : 'normal';
-    if (mapElement.dataset.camera !== mode) { mapElement.dataset.camera = mode; mapElement.dataset.zoom = (camera.targetBird ? 19 : 20).toString(); }
+    const zoom = ((camera.targetBird ? BIRD_ZOOM : FORWARD_ZOOM) + camera.zoomOffset).toString();
+    if (mapElement.dataset.camera !== mode || mapElement.dataset.zoom !== zoom) { mapElement.dataset.camera = mode; mapElement.dataset.zoom = zoom; }
     if (lastDirection !== latest.direction) {
       for (const portal of tunnelMarkers) {
         const entrance = portal.start === (latest.direction === 'front'), element = portal.marker.getElement();

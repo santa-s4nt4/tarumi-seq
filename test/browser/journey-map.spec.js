@@ -71,10 +71,10 @@ test('real terrain map centers the train, fixes view zooms, and does not oscilla
   expect(await page.locator('.station-tick').evaluateAll(nodes=>nodes.every(node=>node.textContent===''))).toBe(true);
   const name=page.locator('.station-marker[data-station="9"] .station-marker-name');
   await name.hover();expect(await name.evaluate(node=>getComputedStyle(node).textDecorationLine)).toBe('none');
-  await page.getByRole('button',{name:'斜俯瞰',exact:true}).click();await expect(page.locator('#map')).toHaveAttribute('data-zoom','20');
+  await page.getByRole('button',{name:'斜俯瞰',exact:true}).click();await expect(page.locator('#map')).toHaveAttribute('data-zoom','18.5');
   await expect.poll(()=>centerError(page)).toBeLessThan(6);
   await seek(page,500);await expect.poll(()=>centerError(page)).toBeLessThan(6);
-  await page.getByRole('button',{name:'鳥瞰',exact:true}).click();await expect(page.locator('#map')).toHaveAttribute('data-zoom','19');
+  await page.getByRole('button',{name:'鳥瞰',exact:true}).click();await expect(page.locator('#map')).toHaveAttribute('data-zoom','17.5');
   await expect.poll(()=>centerError(page)).toBeLessThan(6);
   await page.getByRole('button',{name:'自動',exact:true}).click();
   // Between 高科 and 鍋原, within tunnel country. Keep the same paused point.

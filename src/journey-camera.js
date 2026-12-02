@@ -1,7 +1,9 @@
 import { terrainClearance, turnTowards } from './camera.js';
 import { xy } from './geometry.js';
 
-export const FORWARD_ZOOM = 20, BIRD_ZOOM = 19, FORWARD_PITCH = 68;
+export const FORWARD_ZOOM = 18.5, BIRD_ZOOM = 17.5, FORWARD_PITCH = 68;
+// Phones show a much smaller map, so both views start further back there.
+export const PHONE_ZOOM_OFFSET = -3;
 export const TERRAIN_CHECK_INTERVAL = 200;
 export function cameraRadius(latitude, height, zoom) {
   return 1.5 * height * 40075016.686 * Math.cos(latitude * Math.PI / 180) / (512 * 2 ** zoom);
@@ -30,7 +32,7 @@ export function terrainSafeRadius(view, nominal, sampleElevation, initial = nomi
 // Test the same hypothetical forward view in both modes. The visible marker's
 // opacity changes with the camera and must never feed back into mode selection.
 export class JourneyCamera {
-  constructor() { this.mode = 'auto'; this.targetBird = false; this.bearing = null; this.changedAt = -Infinity; this.candidate = null; this.pitch = FORWARD_PITCH; this.zoom = FORWARD_ZOOM; this.lastTerrainCheck = -Infinity; this.obscured = null; this.lastSafetyCheck = -Infinity; this.radius = null; this.requiredRadius = 0; }
+  constructor() { this.mode = 'auto'; this.targetBird = false; this.bearing = null; this.changedAt = -Infinity; this.candidate = null; this.pitch = FORWARD_PITCH; this.zoomOffset = 0; this.zoom = FORWARD_ZOOM; this.lastTerrainCheck = -Infinity; this.obscured = null; this.lastSafetyCheck = -Infinity; this.radius = null; this.requiredRadius = 0; }
   setMode(mode) { this.mode = mode; this.candidate = null; this.lastTerrainCheck = this.lastSafetyCheck = -Infinity; }
   reset() { this.bearing = null; this.candidate = null; this.lastTerrainCheck = this.lastSafetyCheck = -Infinity; this.obscured = null; this.radius = null; this.requiredRadius = 0; }
   decide(obscured, now) {
@@ -57,7 +59,7 @@ export class JourneyCamera {
     if (this.mode === 'auto' && sampleElevation && now - this.lastTerrainCheck >= TERRAIN_CHECK_INTERVAL) {
       this.lastTerrainCheck = now;
       let obscured = null;
-      const radius = cameraRadius(center[1], height, FORWARD_ZOOM);
+      const radius = cameraRadius(center[1], height, FORWARD_ZOOM + this.zoomOffset);
       const clearances = [0, 60, 120, 200, 300].map(offset => {
         const distance = Math.max(0, Math.min(profile.maxS, s + sign * offset));
         const point = profile.coordinateAt(distance);
@@ -71,7 +73,7 @@ export class JourneyCamera {
     }
     this.decide(this.obscured, now);
     const fraction = 1 - Math.exp(-elapsed / 240);
-    const pitch = this.targetBird ? 0 : FORWARD_PITCH, zoom = this.targetBird ? BIRD_ZOOM : FORWARD_ZOOM;
+    const pitch = this.targetBird ? 0 : FORWARD_PITCH, zoom = (this.targetBird ? BIRD_ZOOM : FORWARD_ZOOM) + this.zoomOffset;
     this.pitch = Math.abs(this.pitch - pitch) < 0.01 ? pitch : this.pitch + (pitch - this.pitch) * fraction;
     this.zoom = Math.abs(this.zoom - zoom) < 0.001 ? zoom : this.zoom + (zoom - this.zoom) * fraction;
     const view = { center, elevation, pitch: this.pitch, zoom: this.zoom, bearing: this.bearing };
