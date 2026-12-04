@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja" data-lan-ip="__LAN_IP__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OMMF 展示操作 · 樽見OTO鉄道</title>
+  <link rel="icon" href="/favicon.svg">
+  <style>
+    @font-face { font-family: Tarumi; src: url('/fonts/TarumiOTOStroke-Regular.otf'); font-display: swap; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 6vh 20px; color: #141814; background: #fff; font: 16px/1.65 system-ui, sans-serif; }
+    main { max-width: 640px; margin: auto; }
+    h1, h2 { font-family: Tarumi, sans-serif; font-weight: 400; line-height: 1.25; }
+    h1 { font-size: clamp(32px, 5vw, 48px); margin: 0 0 36px; }
+    h2 { font-size: 24px; margin: 0; }
+    section { border-top: 1px solid #abb2ac; padding: 24px 0; }
+    button { background: #00ff5b; color: #071109; font: inherit; font-weight: 600; padding: 10px 22px; border: 1px solid #111; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    a { color: inherit; text-underline-offset: .2em; overflow-wrap: anywhere; }
+    #status { min-height: 1.65em; margin-bottom: 0; }
+    #qr { width: 156px; height: 156px; image-rendering: pixelated; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>OMMF 展示操作</h1>
+    <section>
+      <h2>PCの展示画面</h2>
+      <p>「展示を開始」を押すと樽見OTO鉄道のウィンドウが開きます。この操作ページを開いたまま、展示用ウィンドウで列車や視点を選んでください。</p>
+      <button id="start">展示を開始</button>
+      <button id="stop" hidden>展示を終了</button>
+      <p id="status" role="status">展示は停止しています。</p>
+    </section>
+    <section>
+      <h2>iPadの接続先</h2>
+      <p>PCと同じWi-Fiにつなぎ、各iPadでこのURLを開いてください。</p>
+      <p id="address"></p>
+      <img id="qr" alt="iPadで閲覧画面を開くQRコード" hidden>
+    </section>
+  </main>
+  <script type="module" src="/dev/ommf/host.js"></script>
+</body>
+</html>

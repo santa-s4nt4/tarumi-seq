@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "note": "2026-11-27 収録の2本（同じ列車・樽見 → 本巣）の時刻合わせ。音声の相互相関で測定。",
+  "videos": {
+    "back-cab": { "youtubeId": "BYe9VJXAl74", "title": "前方", "fps": "30000/1001", "duration": 1785.141, "labels": "labels-1127-cab.json" },
+    "back-side": { "youtubeId": "fzEce8h9SGA", "title": "車窓", "fps": "60000/1001", "duration": 1922.981, "labels": "labels-1127-side.json" }
+  },
+  "offsetSeconds": 28.662,
+  "formula": "t(back-side) = t(back-cab) - offsetSeconds",
+  "offsetFrames": { "back-cab": 859, "back-side": 1718 },
+  "overlap": { "back-cab": [28.662, 1785.141], "back-side": [0, 1756.479] },
+  "measurement": {
+    "method": "音声（mono 16 kHz, 200–6000 Hz）の相互相関。60 秒窓 × 57 区間を、波形とエンベロープの2通りで測定",
+    "waveformMedian": 28.668,
+    "envelopeMedian": 28.656,
+    "spreadMs": 30,
+    "driftMsOver1700s": [-0.8, 4.3],
+    "comment": "区間ごとの値は 28.62〜28.75 秒に散らばる（マイク位置が前方と客席で違うため）。ドリフトは無し。精度はおよそ ±0.03 秒（30fps で ±1 コマ）。"
+  }
+}

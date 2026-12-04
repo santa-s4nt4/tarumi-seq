@@ -104,7 +104,12 @@ export function createStationTimeline({ container, plan, from, to, onSeek, onRan
   paintRange();
   const observer = new ResizeObserver(layoutRangeLabels); observer.observe(track);
   document.fonts.ready.then(layoutRangeLabels);
-  return { range, destroy() { observer.disconnect(); }, update(time, active) {
+  return { range, destroy() { observer.disconnect(); },
+    ...(import.meta.env.DEV && { setExhibitRange(from, to) {
+      const next = new StationRange(plan.stops, from, to);
+      range.first = next.first; range.last = next.last; paintRange();
+    } }),
+    update(time, active) {
     current = time; playing = active;
     const percent = percentage(time);
     $('.station-progress').style.width = `${Math.max(0, percent - range.first / lastIndex * 100)}%`;

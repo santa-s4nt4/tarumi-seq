@@ -1,8 +1,11 @@
 import { defineConfig } from 'vite';
 
 import { phoneAddress } from './scripts/phone-network.mjs';
+import { ommfMirror } from './scripts/ommf-mirror.mjs';
+import { ommfShow } from './scripts/ommf-show.mjs';
 
 export default defineConfig({
+  plugins: [ommfShow(), ommfMirror()],
   define: { __PHONE_DEV_ORIGIN__: JSON.stringify('https://' + (phoneAddress() ?? 'localhost') + ':5174') },
   server: {
     proxy: {

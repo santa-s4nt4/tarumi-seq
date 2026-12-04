@@ -3,7 +3,7 @@ import fs from 'node:fs';
 // The menu label hides while idle; any pointer movement brings it back down.
 const openMenu = async page => { await page.mouse.move(40, 200); await page.mouse.move(48, 208); await page.getByRole('button', { name: 'メニューを開く' }).click(); };
 test.beforeEach(async({page})=>{await page.route('https://*.mapbox.com/**',r=>r.abort());});
-for(const path of ['./','console/','console/index.html','performance/']) test(`production ${path} opens top modal and excludes development screens`,async({page})=>{
+for(const path of ['./','console/','console/index.html','performance/','ommf/']) test(`production ${path} opens top modal and excludes development screens`,async({page})=>{
   await page.goto(path);await expect(page).toHaveURL(/\/tarumi-seq\/$/);
   await expect(page.locator('#mode-menu')).toBeVisible();await expect(page.locator('#loading')).toBeHidden();
   await expect(page.locator('.console-readout-carousel,#performance-qr,#phone-link')).toHaveCount(0);
@@ -24,10 +24,17 @@ test('production CUSTOM and shared QUE links support subpath deployment',async({
   await expect(page.locator('#section-name')).toHaveText('樽見 → 本巣');
   await page.goBack();await expect(page.locator('#section-name')).toHaveText('本巣 → 水鳥');
 });
-test('production artifacts contain no Console markup or QR relay implementation',()=>{
+test('production artifacts exclude the Console, QR relay and local exhibit capture',()=>{
   expect(fs.existsSync('dist/performance')).toBe(false);
+  expect(fs.existsSync('dist/ommf')).toBe(false);
+  expect(fs.existsSync('dist/dev/ommf')).toBe(false);
+  expect(fs.existsSync('dist/mov')).toBe(false);
+  expect(fs.existsSync('dist/data_ommf')).toBe(false);
   const built=fs.readdirSync('dist/assets').filter(n=>n.endsWith('.js')).map(n=>fs.readFileSync('dist/assets/'+n,'utf8')).join('');
   expect(built).not.toContain('performance-qr');expect(built).not.toContain('gps-links');expect(built).not.toContain('request-json');
   expect(built).not.toContain('tarumi-api.santanaruse.workers.dev');
+  for (const marker of ['/ommf/publish', '/ommf/subscribe', '/ommf-show/ws', 'tarumi.ommf.cue', 'setCaptureHandleConfig', 'Page.startScreencast', 'image2pipe', '__ommfSync', '__ommfReplica']) {
+    expect(built).not.toContain(marker);
+  }
   expect(fs.readFileSync('dist/index.html','utf8')).not.toContain('request-json');
 });

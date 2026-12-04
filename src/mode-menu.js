@@ -78,9 +78,16 @@ export function createModeMenu({ timetable, stations, onLive, onCustom, onVideo,
     customList.style.setProperty('--service-count', customChoices.length);
     fill(customList, customChoices, customChoices.some(train => train.id === selected) ? selected : customChoices[0]?.id ?? null);
   }
+  let displayedSecond;
+  function updateClock(now) {
+    const second = Math.floor(now / 1000);
+    if (second === displayedSecond) return;
+    displayedSecond = second;
+    $('#menu-clock').textContent = serviceTime((now - serviceDayEpoch(japanDate(now))) / 1000, true);
+  }
   function update() {
     const now = clock(); liveChoices = activeServices(timetable, now);
-    $('#menu-clock').textContent = serviceTime((now - serviceDayEpoch(japanDate(now))) / 1000, true);
+    updateClock(now);
     $('#menu-service-status').textContent = liveChoices.length ? '本巣〜樽見間を運行中の列車を選んでください。' : '現在、本巣〜樽見間を運行中の列車はありません。CUSTOMで再生できます。';
     const signature = liveChoices.map(train => train.id).join(',');
     if (signature !== liveSignature) {
@@ -126,9 +133,44 @@ export function createModeMenu({ timetable, stations, onLive, onCustom, onVideo,
   $('.mode-close').addEventListener('click', close);
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && active) { event.preventDefault(); close(); } });
-  dialog.addEventListener('close', () => { active = false; clearInterval(timer); clearTimeout(closeTimer); onClose(); });
+  dialog.addEventListener('close', () => { if (!dialog.open) { active = false; clearInterval(timer); clearTimeout(closeTimer); onClose(); } });
   refreshCustom();
   return { dialog, close, get active() { return active; },
+    ...(import.meta.env.DEV && {
+      updateExhibitClock: updateClock,
+      getExhibitDraft() {
+        if (!active) return null;
+        const list = $(`#mode-${currentTab} .service-list`);
+        return { tab: currentTab, liveId, customId, videoId, direction: $('input[name=direction]:checked').value,
+          scroll: list.scrollTop / Math.max(1, list.scrollHeight - list.clientHeight) };
+      },
+      showExhibitDraft(draft, immediate = false) {
+        if (!draft) {
+          if (!active) return;
+          active = false; clearInterval(timer); dialog.dataset.state = 'closing';
+          if (immediate) dialog.close();
+          else closeTimer = setTimeout(() => dialog.close(), menuDuration());
+          return;
+        }
+        if (!active) {
+          clearTimeout(closeTimer); active = true; update(); clearInterval(timer); timer = setInterval(update, 1000);
+          dialog.style.setProperty('--menu-duration', `${menuDuration()}ms`);
+          dialog.dataset.state = immediate ? 'open' : 'opening';
+          if (!dialog.open) dialog.show();
+          if (!immediate) void dialog.offsetWidth;
+          dialog.dataset.state = 'open';
+        }
+        if (currentTab !== draft.tab) tab(draft.tab);
+        if ($('input[name=direction]:checked').value !== draft.direction) {
+          $(`input[value="${draft.direction}"]`).checked = true; refreshCustom(draft.customId);
+        }
+        if (liveId !== draft.liveId) choose($('#menu-trains'), draft.liveId);
+        if (customId !== draft.customId) choose(customList, draft.customId);
+        if (videoId !== draft.videoId) choose($('#video-service'), draft.videoId);
+        const list = $(`#mode-${currentTab} .service-list`);
+        requestAnimationFrame(() => { list.scrollTop = draft.scroll * (list.scrollHeight - list.clientHeight); });
+      },
+    }),
     get visibleLiveChoices() { return active && currentTab === 'live' ? liveChoices : null; },
     setDismissible(value) { dismissible = value; $('.mode-close').hidden = !value; },
     setVideo(direction) { choose($('#video-service'), direction); }, async open(mode = currentTab, selection) {

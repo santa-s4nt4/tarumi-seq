@@ -19,7 +19,18 @@ import { createVideoMode } from './video-mode.js';
 import './experience.css';
 
 const base = import.meta.env.BASE_URL, url = new URL(location.href);
-const clock = debugClock(url.searchParams);
+let clock = debugClock(url.searchParams), exhibit;
+if (import.meta.env.DEV) {
+  let bridge = window.__ommfSync;
+  if (!bridge && window.parent !== window) {
+    try { bridge = window.parent.__ommfReplica; } catch { /* Cross-origin embeds run independently. */ }
+  }
+  if (bridge) {
+    const { createJourneySync } = await import('../dev/ommf/journey-sync.js');
+    exhibit = createJourneySync(bridge, clock); clock = exhibit.clock;
+  }
+}
+const replica = import.meta.env.DEV && exhibit?.viewer;
 let route = url.pathname.slice(base.length).replace(/index\.html$/, '').split('/')[0] || 'home';
 let isCustom = route === 'custom', isVideo = route === 'video';
 const isPerformance = import.meta.env.DEV && route === 'performance';
@@ -74,6 +85,7 @@ new ResizeObserver(([entry]) => document.body.style.setProperty('--timeline-heig
 // and a strip where the hidden label was bring it back.
 let labelTimer;
 function showLabel() {
+  if (replica) return;
   document.body.classList.remove('label-idle'); clearTimeout(labelTimer);
   labelTimer = setTimeout(() => document.body.classList.add('label-idle'), 3000);
 }
@@ -85,8 +97,14 @@ const queue = new CueQueue();
 let profile, map, fleet, timetable, railway, stations, selected, plan, timeline, menu, phone, gps, video;
 let time = 0, playing = false, resumeAfterMenu = false, view = 'normal', lastFrame, lastMap = -Infinity, measured = null;
 let menuHasTrain = false, menuTransitionDuration = 0;
-let selection, returnTimer, timelineMotion = 0, timelineAnimations = [];
-document.addEventListener('visibilitychange', () => { if (document.hidden && isCustom) { playing = false; resumeAfterMenu = false; lastFrame = undefined; } });
+let selection, returnTimer, timelineMotion = 0, timelineAnimations = [], seekRevision = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && isCustom && !replica) {
+    playing = false; resumeAfterMenu = false; lastFrame = undefined;
+    // A minimized exhibit may receive no more animation frames to publish its pause.
+    if (import.meta.env.DEV && exhibit) exhibit.sample(performance.now(), true);
+  }
+});
 const text = (element, value) => { if (element.textContent !== value) element.textContent = value; };
 function tunnelTarget(target) {
   if (isCustom) return target === 'exit' ? '出口' : '入口';
@@ -211,7 +229,10 @@ function acceptFix(position) {
     if (selected.observe(gps.fix, selected.secondsAt(position.timestamp))) publishView();
   } else selected.clearFixes();
 }
-function seek(value) { time = timeline.range.clamp(value); if (time >= timeline.range.end) playing = false; map.reset(); queue.reset(); countdown.update(null); }
+function seek(value) {
+  if (import.meta.env.DEV && exhibit && !replica) seekRevision++;
+  time = timeline.range.clamp(value); if (time >= timeline.range.end) playing = false; map.reset(); queue.reset(); countdown.update(null);
+}
 function updateRange(range) {
   seek(time);
   const current = new URL(location.href);
@@ -220,11 +241,15 @@ function updateRange(range) {
 }
 function render(frame) {
   requestAnimationFrame(render);
+  if (replica && exhibit.suspended) return;
   const elapsed = lastFrame === undefined ? 0 : Math.max(0, (frame - lastFrame) / 1000); lastFrame = frame;
-  if (playing && timeline && !isMenuOpen()) {
+  if (replica && timeline) {
+    time = timeline.range.clamp(exhibit.playbackTime()); if (time >= timeline.range.end) playing = false;
+  } else if (playing && timeline && !isMenuOpen()) {
     time = timeline.range.clamp(time + elapsed); if (time >= timeline.range.end) playing = false;
   }
   const now = clock(), { active } = fleet.at(now);
+  if (import.meta.env.DEV && exhibit && menu.active) menu.updateExhibitClock(now);
   let prediction = null, seconds = (now - serviceDayEpoch(japanDate(now))) / 1000;
   if (plan) {
     seconds = time;
@@ -282,6 +307,7 @@ function render(frame) {
     const point = !overview && measured && now - measured.timestamp < 3000 ? measured.coords : null;
     map.update(prediction, trains, point); lastMap = frame;
   }
+  if (import.meta.env.DEV && exhibit && !replica) exhibit.sample(frame);
 }
 try {
   const data = await Promise.all(['timetable-reference', 'railway-route', 'stations', 'map-data'].map(async name => {
@@ -309,12 +335,12 @@ try {
       document.body.classList.toggle('menu-following', menuHasTrain);
     },
     onCloseStart: startReturn,
-    onClose() { slideTimeline(Boolean(plan)); } });
+    onClose() { if (!replica) slideTimeline(Boolean(plan)); } });
   configureRoute(url);
   await slideTimeline(Boolean(plan), true);
   for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => setView(button.dataset.view);
   $('journey-menu').onclick = () => isPerformance ? phone.open() : menu.open(isVideo ? 'video' : isCustom ? 'custom' : 'live', plan ? selection : selected ? {trainId:selected.train.id,day:serviceDayAt(clock())} : undefined);
-  await window.splashShown;
+  if (!replica) await window.splashShown;
   if (isPerformance) {
     const { createPerformanceLink } = await import('./performance-link.js');
     phone = createPerformanceLink({ onFix: acceptFix, onState(message) { text($('performance-status'), message); },
@@ -331,7 +357,48 @@ try {
     document.querySelector('.performance-controls').hidden = false;
     if (phone.viewer) for (const button of document.querySelectorAll('[data-view]')) button.disabled = true;
     await phone.open();
-  } else if (route === 'home' || (isCustom && !plan) || (!isCustom && !isVideo && !selected)) await menu.open(isCustom ? 'custom' : 'live', selection.trainId ? selection : undefined);
+  } else if (!replica && (route === 'home' || (isCustom && !plan) || (!isCustom && !isVideo && !selected))) await menu.open(isCustom ? 'custom' : 'live', selection.trainId ? selection : undefined);
+  if (import.meta.env.DEV && exhibit) {
+    const body = document.body.classList;
+    if (!replica) exhibit.track(() => ({
+      mode: route === 'home' ? 'top' : route, train: selection.trainId, day: selection.day,
+      from: plan?.stops[timeline.range.first].station, to: plan?.stops[timeline.range.last].station,
+      time, playing, seekRevision, view, menu: menu.getExhibitDraft(), menuHasTrain,
+      preparing: body.contains('menu-preparing'), returning: body.contains('menu-returning'),
+      labelIdle: body.contains('label-idle'), timelineVisible: ['entering', 'visible'].includes($('timeline-slot').dataset.state),
+    }));
+    else exhibit.follow((state, previous) => {
+      if (state.mode === 'video') {
+        if (previous?.mode !== 'video') { menu.showExhibitDraft(null, true); map.setPrediction(null); }
+        return;
+      }
+      const fresh = !previous || previous.mode === 'video';
+      const next = state.mode === 'top' ? 'home' : state.mode;
+      const routeChanged = fresh || route !== next || selection.trainId !== state.train || selection.day !== state.day;
+      if (routeChanged) {
+        const target = new URL(base + (next === 'home' ? '' : next + '/'), location.origin);
+        for (const key of ['train', 'day', 'from', 'to']) if (state[key] != null) target.searchParams.set(key, state[key]);
+        configureRoute(target);
+      }
+      if (view !== state.view) setView(state.view, false);
+      const menuChanged = Boolean(state.menu) !== menu.active;
+      menuTransitionDuration = fresh ? 0 : mapDuration();
+      menuHasTrain = state.menuHasTrain;
+      body.toggle('menu-open', Boolean(state.menu)); body.toggle('menu-following', Boolean(state.menu || state.returning) && menuHasTrain);
+      body.toggle('menu-preparing', state.preparing); body.toggle('menu-returning', state.returning);
+      body.toggle('label-idle', state.labelIdle);
+      menu.showExhibitDraft(state.menu, fresh);
+      if (timeline) {
+        if (plan.stops[timeline.range.first].station !== state.from || plan.stops[timeline.range.last].station !== state.to) {
+          timeline.setExhibitRange(state.from, state.to);
+        }
+        if (fresh || previous.seekRevision !== state.seekRevision || Math.abs(time - exhibit.playbackTime()) > .5) seek(exhibit.playbackTime());
+        time = timeline.range.clamp(exhibit.playbackTime()); playing = state.playing;
+        if (routeChanged || previous.timelineVisible !== state.timelineVisible) slideTimeline(state.timelineVisible, fresh);
+      }
+      if (menuChanged || fresh) lastMap = -Infinity;
+    });
+  }
   window.addEventListener('popstate', async () => {
     await slideTimeline(false);
     configureRoute(new URL(location.href));

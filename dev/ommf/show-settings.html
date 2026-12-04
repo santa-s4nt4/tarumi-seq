@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OMMF 展示設定 · 樽見OTO鉄道</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/dev/ommf/show-settings.css">
+</head>
+<body>
+  <main>
+    <header><img src="/favicon.svg" alt="" width="38" height="38"><h1>OMMF 展示設定</h1></header>
+    <section class="transport" aria-label="展示の再生">
+      <div class="readout"><span id="status" role="status">接続中</span><span id="loop"></span></div>
+      <div class="clock"><strong id="position">00:00</strong><span> / <span id="duration">--:--</span></span></div>
+      <p class="route">樽見発 → 本巣行き</p>
+      <div class="actions">
+        <button id="start" class="primary" disabled>展示を開始</button>
+        <button id="emergency" disabled>緊急停止</button>
+        <button id="resume" class="primary" hidden>停止から復帰</button>
+        <button id="stop" disabled>展示を終了</button>
+      </div>
+      <p id="error" class="error" role="alert" hidden></p>
+    </section>
+    <section>
+      <h2>映像と地図</h2>
+      <p>正面と側面はMac mini 1で開き、各プロジェクターへウィンドウを移動してください。</p>
+      <div class="outputs">
+        <a href="/ommf-front-view" target="_blank" rel="noopener"><strong>正面映像 ↗</strong><span id="front-count">接続 0</span></a>
+        <a href="/ommf-side-view" target="_blank" rel="noopener"><strong>側面映像 ↗</strong><span id="side-count">接続 0</span></a>
+        <a href="/ommf-map" target="_blank" rel="noopener"><strong>地図 ↗</strong><span id="map-count">接続 0</span></a>
+      </div>
+      <p id="lan-instruction" hidden>Mac mini 2の地図表示用URL<br><a id="lan-map" target="_blank" rel="noopener"></a></p>
+      <p class="hint">各表示画面をダブルクリックすると全画面になります。音声を使う場合は側面映像で M キーを押します。</p>
+      <p id="missing" class="error" role="status" hidden></p>
+    </section>
+    <section>
+      <h2>Alienwareへのキュー送信</h2>
+      <form id="destination">
+        <label>送信先IPアドレス<input id="host" name="host" type="text" placeholder="192.168.1.100" autocomplete="off" spellcheck="false"></label>
+        <label>ポート<input id="port" name="port" type="number" min="1" max="65535" step="1" required></label>
+        <button id="save" type="submit" disabled>送信先を設定</button>
+      </form>
+      <p id="target-state" role="status"></p>
+      <div class="cue"><span>直近のキュー</span><output id="cue">—</output></div>
+      <p id="cue-error" class="error" role="alert" hidden></p>
+    </section>
+  </main>
+  <script type="module" src="/dev/ommf/show-settings.js"></script>
+</body>
+</html>

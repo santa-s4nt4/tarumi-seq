@@ -1,0 +1,191 @@
+{
+  "version": 1,
+  "source": {
+    "youtubeId": "BYe9VJXAl74",
+    "direction": "back-cab",
+    "seededFrom": "data/labels.json (名前のみ)",
+    "estimatedFrom": "映像解析（前方の明るさ＝トンネル、車窓の動き＝停車）による仮の値。未確認"
+  },
+  "features": [
+    {
+      "id": "station-19",
+      "type": "station",
+      "name": "樽見",
+      "in": null,
+      "out": 43.912,
+      "inOk": false,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375632201",
+      "type": "tunnel",
+      "name": "トンネル9",
+      "in": 80.614,
+      "out": 146.833,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "station-18",
+      "type": "station",
+      "name": "水鳥",
+      "in": 240.2,
+      "out": 259.2,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375631096",
+      "type": "tunnel",
+      "name": "トンネル8",
+      "in": 317.1,
+      "out": 328.571,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375631094",
+      "type": "tunnel",
+      "name": "トンネル7",
+      "in": 347.426,
+      "out": 383.398,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "station-17",
+      "type": "station",
+      "name": "高尾",
+      "in": 431.5,
+      "out": 450.6,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375628399",
+      "type": "tunnel",
+      "name": "トンネル6",
+      "in": 470.1,
+      "out": 543.4,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375628398",
+      "type": "tunnel",
+      "name": "トンネル5",
+      "in": 588.3,
+      "out": 630.55,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "station-16",
+      "type": "station",
+      "name": "日当",
+      "in": 644.2,
+      "out": 660.9,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375627269",
+      "type": "tunnel",
+      "name": "トンネル4",
+      "in": 687,
+      "out": 694.99,
+      "inOk": false,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375626668",
+      "type": "tunnel",
+      "name": "トンネル3",
+      "in": 733.99,
+      "out": 764.642,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "station-15",
+      "type": "station",
+      "name": "鍋原",
+      "in": 842.25,
+      "out": 860.378,
+      "inOk": true,
+      "outOk": true
+    },
+    {
+      "id": "station-14",
+      "type": "station",
+      "name": "高科",
+      "in": 978.2,
+      "out": 995.2,
+      "inOk": false,
+      "outOk": false
+    },
+    {
+      "id": "station-13",
+      "type": "station",
+      "name": "神海",
+      "in": 1131.7,
+      "out": 1167,
+      "inOk": false,
+      "outOk": false
+    },
+    {
+      "id": "station-12",
+      "type": "station",
+      "name": "谷汲口",
+      "in": 1349.3,
+      "out": 1388.9,
+      "inOk": false,
+      "outOk": false
+    },
+    {
+      "id": "station-11",
+      "type": "station",
+      "name": "木知原",
+      "in": 1508.1,
+      "out": 1527.8,
+      "inOk": false,
+      "outOk": false
+    },
+    {
+      "id": "tunnel-375457113",
+      "type": "tunnel",
+      "name": "トンネル2",
+      "in": 1590.9,
+      "out": 1615.472,
+      "inOk": false,
+      "outOk": true
+    },
+    {
+      "id": "tunnel-375457112",
+      "type": "tunnel",
+      "name": "トンネル1",
+      "in": 1699.1,
+      "out": 1708.678,
+      "inOk": false,
+      "outOk": true
+    },
+    {
+      "id": "station-10",
+      "type": "station",
+      "name": "織部",
+      "in": 1787.3,
+      "out": 1823.5,
+      "inOk": false,
+      "outOk": false
+    },
+    {
+      "id": "station-9",
+      "type": "station",
+      "name": "本巣",
+      "in": 1948.7,
+      "out": null,
+      "inOk": false,
+      "outOk": false
+    }
+  ]
+}

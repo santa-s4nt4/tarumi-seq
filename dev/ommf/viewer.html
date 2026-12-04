@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="樽見OTO鉄道">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <title>OMMF 閲覧 · 樽見OTO鉄道</title>
+  <link rel="icon" href="/favicon.svg">
+  <style>
+    body { position: fixed; inset: 0; display: grid; place-items: center; margin: 0; background: #000; color: #fff; font: 18px/1.6 system-ui, sans-serif; }
+    video, #replica { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+    video { object-fit: contain; }
+    /* Keep the warm map's viewport size when the streamed video covers it. */
+    #replica[hidden] { display: block; visibility: hidden; }
+    p, button { position: relative; z-index: 1; padding: 1em; text-align: center; }
+    button { font: inherit; }
+  </style>
+</head>
+<body>
+  <p id="status" role="status">PCに接続しています…</p>
+  <button id="play" type="button" hidden>展示映像を再生</button>
+  <video id="screen" aria-label="樽見OTO鉄道の展示画面" muted autoplay playsinline disableremoteplayback hidden></video>
+  <script type="module" src="/dev/ommf/viewer.js"></script>
+</body>
+</html>
