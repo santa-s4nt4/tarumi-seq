@@ -2,7 +2,31 @@
 
 2026-11-21の機能修正依頼①〜③に合わせ、トップのタブ付きメニューからLIVE／CUSTOMへ進む構成です。LIVEとCUSTOMは同梱ダイヤから列車位置と駅・トンネルの合図を計算します。実機GPSによる補正は開発専用のPERFORMANCEにまとめています。
 
-## 起動
+## Mac mini 1 に展示を1行でインストール
+
+元のPCで `npm run dev` を起動し、Mac mini 1を同じLANにつなぎます。**Mac mini 1のターミナル**で次の1行を実行してください。`192.168.1.20` は元のPCの展示設定画面に表示されるIPに置き換えます。
+
+```bash
+OMMF_MEDIA_FROM=http://192.168.1.20:5173 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/santa-s4nt4/tarumi-seq/main/scripts/install-ommf.sh)"
+```
+
+初回はアプリと依存関係を取得し、必要ならNode.jsもユーザー専用に用意します。正面・側面のMP4（計約1.5 GB）は元のPCからLAN経由で `~/tarumi-ommf/mov/` にコピーします。準備が終わると [展示設定](http://localhost:5173/ommf/) が開きます。再生中はターミナルを開いたままにしてください。Mac mini 2は設定画面に表示される地図URLをブラウザで開くだけです。
+
+USBなどで動画を用意する場合は、先頭の `OMMF_MEDIA_FROM=http://192.168.1.20:5173` を省いて実行し、同じ `mov/` に2本を置きます。地形地図を使う場合は、インストール先の `~/tarumi-ommf/app/.env.local` に `VITE_MAPBOX_ACCESS_TOKEN` を設定します。未設定では同梱の路線図が動きます。
+
+**次回からの起動**は次の1行です。インストール済みのアプリ・動画をそのまま使います。終了は Ctrl+C です。
+
+```bash
+/bin/bash ~/tarumi-ommf/app/scripts/install-ommf.sh
+```
+
+Apple Silicon・IntelのMacと64ビットLinux（x64 / arm64、glibc）で同じコマンドを使えます。Windows 10/11ではPowerShellで次の1行を実行します。IPと動画の配置方法はMacと同じです。
+
+```powershell
+$env:OMMF_MEDIA_FROM='http://192.168.1.20:5173'; (Invoke-RestMethod 'https://raw.githubusercontent.com/santa-s4nt4/tarumi-seq/main/scripts/install-ommf.ps1') | Invoke-Expression
+```
+
+## 開発用チェックアウトからの起動
 
 Node.js 22.12以上で、このディレクトリから実行します。
 
@@ -48,7 +72,7 @@ VIDEOは車窓映像をYouTubeのプレーヤーで再生します。メニュ�
 
 ## OMMF展示（Mac mini 1・2）
 
-1. Mac mini 1でこのリポジトリを開き、撮影素材を `mov/261127_樽見OTO鉄道_front.mp4` と `mov/261127_樽見OTO鉄道_side.mp4` に配置します。MP4は現地で管理します。初回は `npm ci`、起動時は `npm run dev` を実行します。
+1. Mac mini 1で上記のインストールコマンドを実行します。手動で配置するMP4の名前は `261127_樽見OTO鉄道_front.mp4` と `261127_樽見OTO鉄道_side.mp4` です。開発用チェックアウトで運用する場合は、リポジトリ直下の `mov/` に配置して `npm run dev` を起動します。
 2. Mac mini 1で http://localhost:5173/ommf/ を開きます。設定画面から正面・側面を別々のウィンドウで開き、それぞれを対応するプロジェクターへ移動してダブルクリックで全画面表示します。音声を流すときは側面ウィンドウで待機中の音声ボタンか M キーを使います。
 3. 同じLANに接続したMac mini 2で、設定画面に表示される `http://<Mac mini 1のIP>:5173/ommf-map/` を開きます。Mac mini 2はブラウザだけで動作し、途中参加・再読み込みでも現在の位置に追従します。地形地図にはMac mini 1のMapbox設定と閲覧端末のインターネット接続を使います。接続できないときは同梱の路線図を表示します。
 4. AlienwareのIPv4アドレスと受信UDPポート（初期値9000）を設定して再生を開始します。宛先を空欄にすると、キューを送信せずにリハーサルできます。「緊急停止」は映像2面・地図とキューの時計を一時停止し、「復帰」でその位置から再開します。展示終了の停止は始点に戻します。送信形式・全イベント・重複処理は[キュー送信仕様書](docs/ommf-cue-protocol.md)を参照してください。
