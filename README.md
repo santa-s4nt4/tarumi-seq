@@ -4,26 +4,35 @@
 
 ## Mac mini 1 に展示を1行でインストール
 
-元のPCで `npm run dev` を起動し、Mac mini 1を同じLANにつなぎます。**Mac mini 1のターミナル**で次の1行を実行してください。`192.168.1.20` は元のPCの展示設定画面に表示されるIPに置き換えます。
+**Mac mini 1だけで準備できます。** まず `~/tarumi-ommf/mov/` に次の2本を置きます。フォルダの作成とFinderでの表示は `mkdir -p ~/tarumi-ommf/mov && open ~/tarumi-ommf/mov` でできます。
+
+| 映像 | ファイル名 |
+| --- | --- |
+| 正面 | `261127_樽見OTO鉄道_front.mp4` |
+| 側面 | `261127_樽見OTO鉄道_side.mp4` |
+
+動画を置いたら、**Mac mini 1のターミナル**で次の1行を実行します。
 
 ```bash
-OMMF_MEDIA_FROM=http://192.168.1.20:5173 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/santa-s4nt4/tarumi-seq/main/scripts/install-ommf.sh)"
+OMMF_MEDIA_FROM= /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/santa-s4nt4/tarumi-seq/main/scripts/install-ommf.sh)"
 ```
 
-初回はアプリと依存関係を取得し、必要ならNode.jsもユーザー専用に用意します。正面・側面のMP4（計約1.5 GB）は元のPCからLAN経由で `~/tarumi-ommf/mov/` にコピーします。準備が終わると [展示設定](http://localhost:5173/ommf/) が開きます。再生中はターミナルを開いたままにしてください。Mac mini 2は設定画面に表示される地図URLをブラウザで開くだけです。
+初回はインターネットからアプリと依存関係を取得し、必要に応じてNode.jsを用意します。動画は上記フォルダから直接読み込みます。[展示設定](http://localhost:5173/ommf/)が開いたら「展示を開始」を押してください。再生中はターミナルを開いたままにします。Mac mini 2には、この設定画面に表示される地図URLを入力します。
 
-USBなどで動画を用意する場合は、先頭の `OMMF_MEDIA_FROM=http://192.168.1.20:5173` を省いて実行し、同じ `mov/` に2本を置きます。地形地図を使う場合は、インストール先の `~/tarumi-ommf/app/.env.local` に `VITE_MAPBOX_ACCESS_TOKEN` を設定します。未設定では同梱の路線図が動きます。
+**動画を更新するとき**は「展示を終了」を押し、同じフォルダのMP4を同名で差し替えます。開いている設定画面・正面・側面の各ページを再読み込みして、展示を開始してください。再インストールは不要です。再編集で尺や発着・トンネルの時刻も変わる場合は、`~/tarumi-ommf/app/data_ommf/` の同期・キューJSONを新しい映像に合わせ、サーバーを再起動します。
 
-**次回からの起動**は次の1行です。インストール済みのアプリ・動画をそのまま使います。終了は Ctrl+C です。
+**次回からの起動**は次の1行です。インストール済みのファイルでオフラインでも起動できます。サーバーの終了は Ctrl+C です。
 
 ```bash
-/bin/bash ~/tarumi-ommf/app/scripts/install-ommf.sh
+OMMF_MEDIA_FROM= /bin/bash ~/tarumi-ommf/app/scripts/install-ommf.sh
 ```
 
-Apple Silicon・IntelのMacと64ビットLinux（x64 / arm64、glibc）で同じコマンドを使えます。Windows 10/11ではPowerShellで次の1行を実行します。IPと動画の配置方法はMacと同じです。
+地形地図を使う場合は、`~/tarumi-ommf/app/.env.local` に `VITE_MAPBOX_ACCESS_TOKEN` を設定します。未設定時や地図タイルに接続できないときは同梱の路線図を表示します。
+
+Apple Silicon・IntelのMacと64ビットLinux（x64 / arm64、glibc）で同じ起動コマンドを使えます。Windows 10/11では `$HOME\tarumi-ommf\mov` に同名の2本を置き、PowerShellで次の1行を実行します。
 
 ```powershell
-$env:OMMF_MEDIA_FROM='http://192.168.1.20:5173'; (Invoke-RestMethod 'https://raw.githubusercontent.com/santa-s4nt4/tarumi-seq/main/scripts/install-ommf.ps1') | Invoke-Expression
+$env:OMMF_MEDIA_FROM=''; (Invoke-RestMethod 'https://raw.githubusercontent.com/santa-s4nt4/tarumi-seq/main/scripts/install-ommf.ps1') | Invoke-Expression
 ```
 
 ## 開発用チェックアウトからの起動
