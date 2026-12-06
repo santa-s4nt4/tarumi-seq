@@ -57,7 +57,7 @@ async function rehearsalServer(testInfo) {
   return { server, get transport() { return transport; }, advance(seconds) { advanceBy += seconds * 1000; } };
 }
 
-test('exhibit plays only the front soundtrack and loops both projectors and a LAN map through the terminus', async ({ browser }, testInfo) => {
+test('exhibit loops both projectors and a LAN map at the end of the shared footage with only front audio', async ({ browser }, testInfo) => {
   test.skip(!hasMovies, 'Place both exhibition MP4s in mov/ to test the actual projector outputs.');
   test.setTimeout(90000);
   const rehearsal = await rehearsalServer(testInfo);
@@ -104,7 +104,7 @@ test('exhibit plays only the front soundtrack and loops both projectors and a LA
     await expect(movie(side)).toHaveJSProperty('muted', true);
     await controls.getByRole('button', { name: '展示を開始' }).click();
     await expect(front.locator('#show-play')).toBeVisible();
-    await expect.poll(() => mediaTime(front)).toBeGreaterThan(transport.state().offset + 0.25);
+    await expect.poll(() => mediaTime(front)).toBeGreaterThan(Math.max(0, transport.state().offset) + 0.25);
     await expect(movie(front)).toHaveJSProperty('muted', true);
     await front.locator('#show-play').click();
     await expect(movie(front)).toHaveJSProperty('muted', false);
@@ -154,43 +154,57 @@ test('exhibit plays only the front soundtrack and loops both projectors and a LA
     await expect.poll(frontPeak).toBeGreaterThan(0.001);
     await expect(map.locator('#journey-status')).toBeEmpty();
 
-    // Move only the simulated server clock. Real media retains its original
-    // end, seek points, decode latency and measured 28.662s camera offset.
-    const { duration, offset, position } = transport.state();
+    // Only jump the server clock. The media elements keep their original
+    // durations, seek points and decode times for the actual transition.
+    const { duration, offset, position, runId } = transport.state();
     const cabEnd = await movie(front).evaluate(el => el.duration);
-    rehearsal.advance(cabEnd - offset - 3 - position);
-    await expect.poll(() => mediaTime(front)).toBeGreaterThan(cabEnd - 3.5);
-    await expect.poll(frontPeak).toBeGreaterThan(0.001);
-    await expect.poll(() => movie(front).evaluate(el => el.paused && !el.seeking && el.duration - el.currentTime < 1)).toBe(true);
-    await expect.poll(frontPeak).toBe(0);
-    // The supplied cab film ends on black. Inspect the actual decoded pixels
-    // on both sides of the long hold, independently of video time or CSS.
-    await expect.poll(() => pictureBrightness(front)).toBeGreaterThan(15);
-    await expect(movie(side)).toHaveJSProperty('muted', true);
-    rehearsal.advance(duration - 7 - transport.state().position);
-    await expect.poll(() => mediaTime(side)).toBeGreaterThan(duration - 7.5);
+    const sideEnd = await movie(side).evaluate(el => el.duration);
+    const cabStart = Math.max(0, offset), sideStart = Math.max(0, -offset);
+    const shared = Math.min(cabEnd - cabStart, sideEnd - sideStart);
+    expect(duration).toBeCloseTo(shared, 2);
+    rehearsal.advance(shared - 7 - position);
+    await expect.poll(() => mediaTime(front)).toBeGreaterThan(cabStart + shared - 7.5);
+    await expect.poll(() => mediaTime(side)).toBeGreaterThan(sideStart + shared - 7.5);
     await expect.poll(() => routeDrawing.evaluate(el => el.style.transform)).not.toBe(departureTransform);
     await expect.poll(() => centeredMarkerError(map)).toBeLessThan(2);
     await expect.poll(() => pictureBrightness(front)).toBeGreaterThan(15);
+    await expect.poll(frontPeak).toBeGreaterThan(0.001);
     const outputs = [front, side, map];
     await Promise.all(outputs.map(page => page.evaluate(() => {
-      window.fadeValues = [];
+      window.fadeSamples = [];
       const stage = document.getElementById('stage');
-      new MutationObserver(() => window.fadeValues.push(Number(stage.style.opacity))).observe(stage, { attributes: true, attributeFilter: ['style'] });
+      const video = stage.querySelector('video');
+      new MutationObserver(() => window.fadeSamples.push({
+        opacity: Number(stage.style.opacity), at: performance.timeOrigin + performance.now(), media: video?.currentTime,
+      })).observe(stage, { attributes: true, attributeFilter: ['style'] });
     })));
     await expect(controls.locator('#loop')).toHaveText('2 周目', { timeout: 11000 });
-    await expect.poll(() => mediaTime(front)).toBeLessThan(35);
-    await expect.poll(() => mediaTime(side)).toBeLessThan(6);
+    expect(transport.state()).toMatchObject({ runId, loop: 2, status: 'playing' });
+    await expect.poll(() => mediaTime(front)).toBeLessThan(cabStart + 4);
+    await expect.poll(() => mediaTime(side)).toBeLessThan(sideStart + 4);
+    await expect.poll(async () => Math.abs(await mediaTime(front) - await mediaTime(side) - offset)).toBeLessThan(0.18);
     await expect.poll(frontPeak).toBeGreaterThan(0.001);
     await expect(movie(side)).toHaveJSProperty('muted', true);
+    const darkTimes = [];
     for (const page of outputs) {
       await expect.poll(() => brightness(page)).toBe(1);
-      const samples = await page.evaluate(() => window.fadeValues);
-      const dark = samples.findIndex(x => x < .12);
+      const samples = await page.evaluate(() => window.fadeSamples);
+      const dark = samples.findIndex(sample => sample.opacity < 0.12);
       expect(dark).toBeGreaterThan(0);
-      expect(samples.slice(0, dark).some(x => x > .25 && x < .8)).toBe(true);
-      expect(samples.slice(dark).some(x => x > .25 && x < .8)).toBe(true);
+      const fading = samples.slice(0, dark);
+      const brightening = samples.slice(dark).find(sample => sample.opacity > 0.25 && sample.opacity < 0.8);
+      expect(fading.some(sample => sample.opacity > 0.25 && sample.opacity < 0.8)).toBe(true);
+      expect(brightening).toBeDefined();
+      expect(brightening.at - samples[dark].at).toBeLessThan(1500);
+      darkTimes.push(samples[dark].at);
+      if (page !== map) {
+        const cut = (page === front ? cabStart : sideStart) + shared;
+        const highestTime = Math.max(...samples.map(sample => sample.media));
+        expect(highestTime).toBeGreaterThan(cut - 0.3);
+        expect(highestTime).toBeLessThan(cut + 0.18);
+      }
     }
+    expect(Math.max(...darkTimes) - Math.min(...darkTimes)).toBeLessThan(300);
     await controls.getByRole('button', { name: '展示を終了' }).click();
     await expect(controls.locator('#status')).toHaveText('待機中');
     await Promise.all(outputs.map(page => expect.poll(() => brightness(page)).toBe(0)));
@@ -230,8 +244,9 @@ for (const fault of ['failed media response', 'stuck seek', 'stalled video frame
       await page.locator('body').click({ position: { x: 10, y: 10 } });
       const { transport } = rehearsal;
       const { runId, offset } = transport.command('start');
+      const cabStart = Math.max(0, offset);
       rehearsal.advance(120);
-      await expect.poll(() => mediaTime(page)).toBeGreaterThan(offset + 119);
+      await expect.poll(() => mediaTime(page)).toBeGreaterThan(cabStart + 119);
       await expect.poll(() => brightness(page)).toBe(1);
       await expect.poll(() => pictureBrightness(page)).toBeGreaterThan(15);
       const before = await mediaTime(page);
@@ -271,7 +286,7 @@ for (const fault of ['failed media response', 'stuck seek', 'stalled video frame
         await expect.poll(() => page.evaluate(() => window.decoderStalled), { timeout: manual ? 2000 : 25000 }).toBe(false);
       }
       await expect.poll(() => mediaTime(page), { timeout: 25000 }).toBeGreaterThan(before + 0.5);
-      await expect.poll(async () => Math.abs(await mediaTime(page) - transport.state().position - offset)).toBeLessThan(0.25);
+      await expect.poll(async () => Math.abs(await mediaTime(page) - transport.state().position - cabStart)).toBeLessThan(0.25);
       await expect.poll(() => brightness(page)).toBe(1);
       await expect.poll(() => pictureBrightness(page)).toBeGreaterThan(15);
       await expect(movie(page)).toHaveJSProperty('muted', false);

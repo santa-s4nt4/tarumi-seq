@@ -1,7 +1,6 @@
 // Each projector follows the exhibition clock independently. Recovering its
 // local media element must never issue a transport command or repeat a cue.
 const stallTimeout = 5000;
-const stillBeforeEnd = 0.2;
 
 export function createProjector(stage, role, source, title) {
   const video = document.createElement('video');
@@ -68,10 +67,15 @@ export function createProjector(stage, role, source, title) {
   stage.append(video);
   watchFrames();
 
+  function mediaStart(state) {
+    return (state.sideStart ?? 0) + (front ? state.offset : 0);
+  }
   function sync(t, state, now) {
-    const mediaTime = Math.max(0, t + (front ? state.offset : 0));
+    const start = mediaStart(state);
+    const mediaTime = start + t;
+    const clipEnd = Math.min(video.duration, start + state.duration);
     const metadata = video.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(video.duration);
-    const shouldPlay = state.status === 'playing' && metadata && mediaTime < video.duration;
+    const shouldPlay = state.status === 'playing' && metadata && mediaTime < clipEnd;
     const hasData = video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
     if (!video.requestVideoFrameCallback && !video.seeking && hasData && video.currentTime !== frameTime) {
       frameTime = video.currentTime;
@@ -86,12 +90,13 @@ export function createProjector(stage, role, source, title) {
       return hasPicture;
     }
     if (!metadata) return false;
-    const holdFront = front && mediaTime >= video.duration;
-    // The cab recording ends on black. Finish its original soundtrack, then
-    // park on the preceding station picture for the remainder of this lap.
-    if (holdFront && mediaTime - video.duration < 0.35 && state.status === 'playing' && !video.paused && !video.ended &&
-        video.duration - video.currentTime < 0.28) return hasPicture;
-    const target = holdFront ? Math.max(0, video.duration - stillBeforeEnd) : Math.min(video.duration, mediaTime);
+    // A native player can cross the cut just before the next loop snapshot.
+    // Blank/pause it until the shared clock seeks every output to its start.
+    if (state.status === 'playing' && (mediaTime >= clipEnd || (!needsAlign && video.currentTime >= clipEnd && !video.seeking))) {
+      video.pause();
+      return false;
+    }
+    const target = Math.min(clipEnd, mediaTime);
     if (!shouldPlay && !video.paused) video.pause();
     if (video.seeking) return hasPicture;
 
@@ -101,7 +106,7 @@ export function createProjector(stage, role, source, title) {
     const correctDrift = shouldPlay && !video.paused && Math.abs(delta) > 0.65 && now - seekFinishedAt > 2000;
     const align = needsAlign && Math.abs(delta) > 0.025;
     needsAlign = false;
-    if (align || correctDrift || (!shouldPlay && (Math.abs(delta) > 0.05 || (holdFront && video.ended)))) {
+    if (align || correctDrift || (!shouldPlay && Math.abs(delta) > 0.05)) {
       video.currentTime = target;
       return hasPicture;
     }
@@ -125,7 +130,7 @@ export function createProjector(stage, role, source, title) {
     pause() { video.pause(); realign(); },
     get recovering() { return recovering; },
     needsGesture(t, state) {
-      return state.status === 'playing' && t + (front ? state.offset : 0) < video.duration &&
+      return state.status === 'playing' && t < state.duration && t + mediaStart(state) < video.duration &&
         (blocked || (front && video.muted));
     },
   };

@@ -83,7 +83,7 @@ function render(now) {
   updateNotice(text, { standby, needsGesture, canRetry: recovering });
   if (standby) { brightness(0); return; }
   map?.render(t, { status: state.status });
-  const fade = Math.max(0.001, state.fadeSeconds);
+  const fade = Math.max(0.001, Math.min(state.fadeSeconds, state.duration / 2));
   brightness(ready ? Math.max(0, Math.min(1, t / fade, (state.duration - t) / fade)) : 0);
 }
 requestAnimationFrame(render);

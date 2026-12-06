@@ -24,7 +24,8 @@ test('show server serves projector byte ranges and restricts settings to the con
   const lan = '127.0.0.2:' + httpServer.address().port;
   const data = await (await fetch(origin + '/ommf-show/data')).json();
   assert.deepEqual(data.mediaAvailable, { front: false, side: false });
-  assert.equal(data.timeline.events.at(-1).type, 'terminal_arrival');
+  assert.equal(data.timeline.duration, 1756.479);
+  assert.equal(data.timeline.events.at(-1).type, 'tunnel_exit');
   for (const path of ['/ommf', '/ommf-front-view/', '/ommf-side-view', '/ommf-map/']) {
     const response = await fetch(origin + path);
     assert.equal(response.status, 200);

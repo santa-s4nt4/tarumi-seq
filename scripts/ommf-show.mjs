@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { isLoopbackRequest, phoneAddress } from './phone-network.mjs';
 import { createShowTransport } from './ommf-show-transport.mjs';
+import { readMp4Duration } from './ommf-mp4-duration.mjs';
 import { buildShowTimeline } from '../dev/ommf/show-timeline.js';
 
 const filenames = { front: '261127_樽見OTO鉄道_front.mp4', side: '261127_樽見OTO鉄道_side.mp4' };
@@ -51,11 +52,12 @@ async function sendMovie(request, response, file) {
 async function loadProgram(root) {
   const json = async (...path) => JSON.parse(await readFile(join(root, ...path), 'utf8'));
   const sync = await json('data_ommf', 'sync-1127.json');
-  const [cabLabels, sideLabels, railway] = await Promise.all([
+  const [cabLabels, sideLabels, railway, front, side] = await Promise.all([
     json('data_ommf', sync.videos['back-cab'].labels), json('data_ommf', sync.videos['back-side'].labels),
     json('public/data', 'railway-route.json'),
+    readMp4Duration(join(root, 'mov', filenames.front)), readMp4Duration(join(root, 'mov', filenames.side)),
   ]);
-  return { sync, cabLabels, sideLabels, railway, timeline: buildShowTimeline(sync, cabLabels, sideLabels, railway) };
+  return { sync, cabLabels, sideLabels, railway, timeline: buildShowTimeline(sync, cabLabels, sideLabels, railway, { front, side }) };
 }
 
 export function ommfShow({ createTransport = createShowTransport } = {}) {

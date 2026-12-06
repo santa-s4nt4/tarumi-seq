@@ -14,11 +14,11 @@ const timeline = {
   ],
 };
 
-function setup(t, destination = { host: '', port: 9000 }) {
+function setup(t, destination = { host: '', port: 9000 }, program = timeline) {
   let now = 0, wall = 1800000000000, tick;
   const states = [];
   const transport = createShowTransport({
-    timeline, destination, monotonicNow: () => now, wallNow: () => wall, onState: state => states.push(state),
+    timeline: program, destination, monotonicNow: () => now, wallNow: () => wall, onState: state => states.push(state),
     schedule(callback) { tick = callback; return () => { tick = undefined; }; },
   });
   t.after(() => transport.close());
@@ -87,6 +87,18 @@ test('sends UTF-8 UDP once per crossing and emergency transition, with stable ru
   assert.equal(secondRun.runId, restart.runId);
   assert.notEqual(secondRun.runId, first.runId);
   assert.equal(new Set(packets.map(packet => packet.id)).size, packets.length);
+});
+
+test('cues use original file times when the shared clip starts partway into the side film', t => {
+  const transport = setup(t, undefined, { ...timeline, offset: -3, sideStart: 3 });
+  const start = transport.command('start');
+  assert.equal(start.position, 0);
+  assert.equal(start.lastCue.sideSeconds, 3);
+  assert.equal(start.lastCue.cabSeconds, 0);
+  transport.advance(500);
+  const stop = transport.command('emergency_stop').lastCue;
+  assert.equal(stop.sideSeconds, 3.5);
+  assert.equal(stop.cabSeconds, 0.5);
 });
 
 test('the clock skips obsolete cues on a stall and ignores wall-clock corrections', t => {

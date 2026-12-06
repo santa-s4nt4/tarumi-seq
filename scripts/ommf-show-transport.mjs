@@ -30,7 +30,7 @@ export function createShowTransport({
   destination = { host: process.env.OMMF_CUE_HOST ?? '', port: process.env.OMMF_CUE_PORT ?? 9000 },
   monotonicNow = () => performance.now(), wallNow = Date.now, schedule = scheduleTicks,
 }) {
-  const { duration, offset } = timeline;
+  const { duration, offset, sideStart = 0 } = timeline;
   if (!(Number.isFinite(duration) && duration > 0 && Number.isFinite(offset))) {
     throw new Error('映像の長さまたは同期オフセットを確認してください。');
   }
@@ -52,7 +52,7 @@ export function createShowTransport({
     const time = elapsed(monotonicNow()), lap = Math.floor(time / duration);
     return {
       sessionId, runId, status, position: time - lap * duration, at: wallNow(),
-      duration, offset, loop: lap + 1, fadeSeconds: 1, destination: target, lastCue, sendError,
+      duration, offset, sideStart, loop: lap + 1, fadeSeconds: 1, destination: target, lastCue, sendError,
     };
   }
 
@@ -68,7 +68,7 @@ export function createShowTransport({
       type: event.type, origin, featureId: event.featureId ?? null, name: event.name ?? null,
       labelSource: origin === 'timeline' ? event.source ?? null : null,
       confirmed: origin === 'timeline' ? event.confirmed === true : null,
-      sideSeconds: roundSeconds(event.at), cabSeconds: roundSeconds(event.at + offset), sentAt: wallNow(),
+      sideSeconds: roundSeconds(sideStart + event.at), cabSeconds: roundSeconds(sideStart + event.at + offset), sentAt: wallNow(),
     };
     lastCue = packet;
     if (!target.host) return;

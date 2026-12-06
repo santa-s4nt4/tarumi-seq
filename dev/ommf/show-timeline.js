@@ -1,5 +1,6 @@
 // The exhibition runs from Tarumi (19) to Motosu (9). Positions are metres
-// along the existing railway geometry; time is seconds on the side recording.
+// along the existing railway geometry. Labels use side time, the show clock
+// starts at the first instant present in both recordings.
 const originId = 'station-19';
 const terminalId = 'station-9';
 
@@ -11,20 +12,26 @@ function readEdge(side, cab, edge, offset, duration) {
       const value = feature?.[edge];
       if (!Number.isFinite(value) || Boolean(feature[edge + 'Ok']) !== confirmed) continue;
       const at = Math.round((value - correction) * 1000) / 1000;
-      // Cab annotations can extend past the cab edit and still be valid on
-      // the longer side recording. Use the master's bounds for both sources.
+      // A label beyond the edit can still locate the train just before the cut.
       if (at >= 0 && at <= duration) return { at, confirmed, source };
     }
   }
   return null;
 }
 
-export function buildShowTimeline(sync, cabLabels, sideLabels, railway) {
-  const duration = sync.videos['back-side'].duration;
+export function buildShowTimeline(sync, cabLabels, sideLabels, railway, mediaDurations = {}) {
+  const declaredSide = sync.videos['back-side'].duration;
+  const sideDuration = mediaDurations.side ?? declaredSide;
+  const cabDuration = mediaDurations.front ?? sync.videos['back-cab'].duration;
   const offset = sync.offsetSeconds;
-  if (!(Number.isFinite(duration) && duration > 0 && Number.isFinite(offset))) {
+  if (![sideDuration, cabDuration, declaredSide].every(value => Number.isFinite(value) && value > 0) || !Number.isFinite(offset)) {
     throw new Error('収録の長さと同期オフセットを確認してください。');
   }
+  const sideStart = Math.max(0, -offset);
+  const sideEnd = Math.min(sideDuration, cabDuration - offset);
+  const duration = sideEnd - sideStart;
+  if (duration <= 0) throw new Error('正面映像と側面映像の再生区間が重なりません。同期オフセットを確認してください。');
+  const routeDuration = Math.max(declaredSide, sideDuration);
   const stations = new Map(railway.stations.map(station => ['station-' + station.order, station.s]));
   const tunnels = new Map(railway.tunnels.map(tunnel => [tunnel.id, tunnel]));
   const side = new Map(sideLabels.features.map(feature => [feature.id, feature]));
@@ -36,7 +43,7 @@ export function buildShowTimeline(sync, cabLabels, sideLabels, railway) {
     const station = stations.get(featureId), tunnel = tunnels.get(featureId);
     if (station === undefined && !tunnel) throw new Error('線路上にキューの位置がありません: ' + featureId);
     for (const edge of ['in', 'out']) {
-      const label = readEdge(side.get(featureId), cab.get(featureId), edge, offset, duration);
+      const label = readEdge(side.get(featureId), cab.get(featureId), edge, offset, routeDuration);
       if (!label) continue;
       let type, s;
       if (tunnel) {
@@ -47,11 +54,13 @@ export function buildShowTimeline(sync, cabLabels, sideLabels, railway) {
         if (featureId === terminalId && edge === 'in') type = 'terminal_arrival';
         s = station;
       }
-      events.push({ type, featureId, name: feature.name, ...label });
+      if (label.at >= sideStart && label.at <= sideEnd) {
+        events.push({ type, featureId, name: feature.name, ...label, at: label.at - sideStart });
+      }
       anchors.push({ at: label.at, s });
     }
   }
-  anchors.push({ at: duration, s: stations.get(terminalId) });
+  anchors.push({ at: routeDuration, s: stations.get(terminalId) });
   anchors.sort((a, b) => a.at - b.at);
   for (const [index, point] of anchors.entries()) {
     const previous = anchors[index - 1];
@@ -60,7 +69,16 @@ export function buildShowTimeline(sync, cabLabels, sideLabels, railway) {
     }
   }
   events.sort((a, b) => a.at - b.at);
-  return { duration, offset, events, anchors };
+  // Interpolate on the original GPS timeline, then crop it. Moving the
+  // terminal anchor to the cut would make the train race ahead of the film.
+  const route = { duration: routeDuration, anchors };
+  const clipped = [
+    { at: 0, s: showPositionAt(route, sideStart).s },
+    ...anchors.filter(point => point.at > sideStart && point.at < sideEnd)
+      .map(point => ({ at: point.at - sideStart, s: point.s })),
+    { at: duration, s: showPositionAt(route, sideEnd).s },
+  ];
+  return { duration, offset, sideStart, events, anchors: clipped };
 }
 
 export function showPositionAt(timeline, seconds) {
