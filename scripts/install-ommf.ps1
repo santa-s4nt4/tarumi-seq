@@ -54,7 +54,7 @@
         }
         $env:PATH = (Split-Path -Parent $node) + [IO.Path]::PathSeparator + $oldPath
         $setup = Join-Path $installDir 'app/scripts/install-ommf.mjs'
-        if (!(Test-Path -LiteralPath $setup -PathType Leaf)) {
+        if ($env:OMMF_UPDATE -eq '1' -or !(Test-Path -LiteralPath $setup -PathType Leaf)) {
             $setup = Join-Path $scratch 'install-ommf.mjs'
             $url = 'https://raw.githubusercontent.com/santa-s4nt4/tarumi-seq/main/scripts/install-ommf.mjs'
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $setup

@@ -54,9 +54,9 @@ main() {
   fi
 
   if [[ -n "${BASH_SOURCE[0]:-}" ]]; then script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); fi
-  if [[ -f "$root/app/scripts/install-ommf.mjs" ]]; then
+  if [[ "${OMMF_UPDATE:-}" != 1 && -f "$root/app/scripts/install-ommf.mjs" ]]; then
     helper="$root/app/scripts/install-ommf.mjs"
-  elif [[ -n "$script_dir" && -f "$script_dir/install-ommf.mjs" ]]; then
+  elif [[ "${OMMF_UPDATE:-}" != 1 && -n "$script_dir" && -f "$script_dir/install-ommf.mjs" ]]; then
     helper="$script_dir/install-ommf.mjs"
   else
     staging=$(mktemp -d)

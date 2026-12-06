@@ -7,8 +7,8 @@ const stage = document.getElementById('stage');
 const notice = document.getElementById('show-notice');
 const message = document.getElementById('show-message');
 const fullscreen = document.getElementById('show-fullscreen');
-const sound = document.getElementById('show-sound');
 const startVideo = document.getElementById('show-play');
+if (role === 'front') startVideo.textContent = '正面の音声を有効にする';
 let video, map, initialized = false, failure, blocked = false, lastRun, lastNotice;
 let opacity = 0, needsAlign = true, lastSeek = -Infinity, playRequest;
 
@@ -16,53 +16,40 @@ function brightness(value) {
   if (opacity === value) return;
   opacity = value;
   stage.style.opacity = String(value);
-  if (video && !video.muted) video.volume = value;
 }
-function updateNotice(value, standby = false) {
-  const soundEnabled = video && !video.muted;
-  const key = [value, standby, soundEnabled, blocked].join('|');
+function updateNotice(value, standby = false, needsGesture = false) {
+  const key = [value, standby, needsGesture].join('|');
   if (lastNotice === key) return;
   lastNotice = key;
   message.textContent = value || '';
   notice.hidden = !value;
   document.body.classList.toggle('presenting', !value);
   fullscreen.hidden = !standby || !document.fullscreenEnabled;
-  sound.hidden = !standby || role !== 'side' || !video;
-  sound.textContent = soundEnabled ? '側面映像の音声を消す' : '側面映像の音声を有効にする';
-  startVideo.hidden = !blocked;
+  startVideo.hidden = !needsGesture;
 }
 function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else document.documentElement.requestFullscreen?.().catch(() => {});
 }
-function playVideo() {
-  if (playRequest || blocked || !video.paused) return;
-  playRequest = video.play().catch(error => {
-    if (error.name === 'NotAllowedError') {
-      blocked = true;
-      brightness(0);
-      updateNotice('この画面で再生を許可してください。');
-    }
-  }).finally(() => { playRequest = undefined; });
-}
-function toggleSound() {
-  if (role !== 'side' || !video) return;
-  video.muted = !video.muted;
-  video.volume = opacity;
-  if (!video.muted) {
-    blocked = false;
-    // Grant this media element user activation before a remote start, even
-    // when the operator enables sound during standby.
-    playVideo();
-  }
+function playVideo(fromGesture = false) {
+  if (!fromGesture && (playRequest || blocked || !video.paused || video.ended)) return;
+  const request = video.play();
+  playRequest = request;
+  request.catch(error => {
+    if (playRequest !== request || error.name !== 'NotAllowedError') return;
+    // Keep the projector in sync while waiting for permission to play sound.
+    if (role === 'front' && !video.muted) video.muted = true;
+    else blocked = true;
+  }).finally(() => { if (playRequest === request) playRequest = undefined; });
 }
 fullscreen.onclick = toggleFullscreen;
-sound.onclick = toggleSound;
-startVideo.onclick = () => { blocked = false; playVideo(); };
+startVideo.onclick = () => {
+  if (!video || client.state?.status !== 'playing') return;
+  blocked = false;
+  if (role === 'front') video.muted = false;
+  playVideo(true);
+};
 window.addEventListener('dblclick', event => { if (!event.target.closest('button')) toggleFullscreen(); });
-window.addEventListener('keydown', event => {
-  if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'm') toggleSound();
-});
 
 const client = connectShow(role, { onConnection(connected) {
   if (!connected) {
@@ -76,16 +63,19 @@ const client = connectShow(role, { onConnection(connected) {
 
 function syncVideo(t, state, now) {
   if (!video || video.readyState < HTMLMediaElement.HAVE_METADATA || !Number.isFinite(video.duration)) return false;
-  // The cab MP4 ends earlier than the show and has an audio tail. Hold a
-  // decoded final picture there; the side soundtrack plays through its end.
-  const end = role === 'front' ? Math.max(0, video.duration - 0.05) : video.duration;
-  const target = Math.min(end, Math.max(0, t + (role === 'front' ? state.offset : 0)));
-  const shouldPlay = state.status === 'playing' && target < end;
+  const mediaTime = Math.max(0, t + (role === 'front' ? state.offset : 0));
+  const holdFront = role === 'front' && mediaTime >= video.duration;
+  // The final audio packet outlasts the last cab picture. Let an in-sync
+  // player finish naturally; late joiners seek directly to a decoded still.
+  if (holdFront && state.status === 'playing' && !video.paused && !video.ended &&
+      video.duration - video.currentTime < 0.28) return true;
+  const target = holdFront ? Math.max(0, video.duration - 0.05) : Math.min(video.duration, mediaTime);
+  const shouldPlay = state.status === 'playing' && mediaTime < video.duration;
   if (!shouldPlay && !video.paused) video.pause();
   if (video.seeking) return false;
   const delta = target - video.currentTime;
   const largeDrift = Math.abs(delta) > 0.28 && now - lastSeek > 1000;
-  const adjustPaused = !shouldPlay && Math.abs(delta) > 0.05;
+  const adjustPaused = !shouldPlay && (Math.abs(delta) > 0.05 || (holdFront && video.ended));
   if ((needsAlign && Math.abs(delta) > 0.025) || largeDrift || adjustPaused) {
     brightness(0);
     video.currentTime = target;
@@ -99,7 +89,7 @@ function syncVideo(t, state, now) {
     if (Math.abs(video.playbackRate - speed) > 0.005) video.playbackRate = speed;
     playVideo();
   }
-  return !blocked && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+  return (!shouldPlay || !blocked) && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
 }
 function render(now) {
   requestAnimationFrame(render);
@@ -125,8 +115,9 @@ function render(now) {
   let ready = true;
   if (video) ready = syncVideo(t, state, now);
   else map.render(t, { status: state.status });
-  if (blocked) updateNotice('この画面で再生を許可してください。');
-  else updateNotice('');
+  const needsGesture = video && state.status === 'playing' &&
+    t + (role === 'front' ? state.offset : 0) < video.duration && (blocked || (role === 'front' && video.muted));
+  updateNotice(needsGesture ? 'この画面で再生を許可してください。' : '', false, needsGesture);
   const fade = Math.max(0.001, state.fadeSeconds);
   brightness(ready ? Math.max(0, Math.min(1, t / fade, (state.duration - t) / fade)) : 0);
 }
@@ -141,7 +132,7 @@ try {
   } else {
     if (!data.mediaAvailable[role]) throw new Error('Mac mini 1の mov/ に' + titles[role] + 'のMP4を配置し、このページを再読み込みしてください。');
     video = document.createElement('video');
-    video.muted = true;
+    video.muted = role !== 'front';
     video.playsInline = true;
     video.preload = 'auto';
     video.setAttribute('aria-label', titles[role]);
