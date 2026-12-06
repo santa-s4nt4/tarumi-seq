@@ -8,6 +8,19 @@ const hasMovies = ['front', 'side'].every(role => existsSync('mov/261127_樽見O
 const movie = page => page.locator('video');
 const mediaTime = page => movie(page).evaluate(el => el.currentTime);
 const brightness = page => page.locator('#stage').evaluate(el => Number(getComputedStyle(el).opacity));
+async function pictureBrightness(page) {
+  return movie(page).evaluate(el => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 32;
+    canvas.height = 18;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let total = 0;
+    for (let i = 0; i < pixels.length; i += 4) total += pixels[i] + pixels[i + 1] + pixels[i + 2];
+    return total / (canvas.width * canvas.height * 3);
+  });
+}
 async function audioMeter(page) {
   return movie(page).evaluateHandle(async el => {
     const audio = new AudioContext();
@@ -31,9 +44,7 @@ async function centeredMarkerError(page) {
   });
 }
 
-test('exhibit plays only the front soundtrack and loops both projectors and a LAN map through the terminus', async ({ browser }, testInfo) => {
-  test.skip(!hasMovies, 'Place both exhibition MP4s in mov/ to test the actual projector outputs.');
-  test.setTimeout(90000);
+async function rehearsalServer(testInfo) {
   let transport, advanceBy = 0;
   const server = await createServer({
     configFile: false, envDir: false, logLevel: 'error', cacheDir: testInfo.outputPath('vite-cache'),
@@ -43,6 +54,14 @@ test('exhibit plays only the front soundtrack and loops both projectors and a LA
       return transport;
     } })],
   });
+  return { server, get transport() { return transport; }, advance(seconds) { advanceBy += seconds * 1000; } };
+}
+
+test('exhibit plays only the front soundtrack and loops both projectors and a LAN map through the terminus', async ({ browser }, testInfo) => {
+  test.skip(!hasMovies, 'Place both exhibition MP4s in mov/ to test the actual projector outputs.');
+  test.setTimeout(90000);
+  const rehearsal = await rehearsalServer(testInfo);
+  const { server } = rehearsal;
   const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
   try {
     await server.listen();
@@ -80,6 +99,7 @@ test('exhibit plays only the front soundtrack and loops both projectors and a LA
     }
     await expect(controls.locator('#front-count')).toHaveText('接続 1');
     await expect(controls.locator('#side-count')).toHaveText('接続 1');
+    const { transport } = rehearsal;
     await side.keyboard.press('m');
     await expect(movie(side)).toHaveJSProperty('muted', true);
     await controls.getByRole('button', { name: '展示を開始' }).click();
@@ -138,16 +158,20 @@ test('exhibit plays only the front soundtrack and loops both projectors and a LA
     // end, seek points, decode latency and measured 28.662s camera offset.
     const { duration, offset, position } = transport.state();
     const cabEnd = await movie(front).evaluate(el => el.duration);
-    advanceBy += (cabEnd - offset - 3 - position) * 1000;
+    rehearsal.advance(cabEnd - offset - 3 - position);
     await expect.poll(() => mediaTime(front)).toBeGreaterThan(cabEnd - 3.5);
     await expect.poll(frontPeak).toBeGreaterThan(0.001);
-    await expect.poll(() => movie(front).evaluate(el => el.paused && el.duration - el.currentTime < 0.12)).toBe(true);
+    await expect.poll(() => movie(front).evaluate(el => el.paused && !el.seeking && el.duration - el.currentTime < 1)).toBe(true);
     await expect.poll(frontPeak).toBe(0);
+    // The supplied cab film ends on black. Inspect the actual decoded pixels
+    // on both sides of the long hold, independently of video time or CSS.
+    await expect.poll(() => pictureBrightness(front)).toBeGreaterThan(15);
     await expect(movie(side)).toHaveJSProperty('muted', true);
-    advanceBy += (duration - 7 - transport.state().position) * 1000;
+    rehearsal.advance(duration - 7 - transport.state().position);
     await expect.poll(() => mediaTime(side)).toBeGreaterThan(duration - 7.5);
     await expect.poll(() => routeDrawing.evaluate(el => el.style.transform)).not.toBe(departureTransform);
     await expect.poll(() => centeredMarkerError(map)).toBeLessThan(2);
+    await expect.poll(() => pictureBrightness(front)).toBeGreaterThan(15);
     const outputs = [front, side, map];
     await Promise.all(outputs.map(page => page.evaluate(() => {
       window.fadeValues = [];
@@ -178,3 +202,92 @@ test('exhibit plays only the front soundtrack and loops both projectors and a LA
     await server.close();
   }
 });
+
+for (const fault of ['failed media response', 'stuck seek', 'stalled video frames', 'manual retry during a stuck seek']) {
+  test('front rejoins the running show after ' + fault, async ({ page }, testInfo) => {
+    test.skip(!hasMovies, 'Place both exhibition MP4s in mov/ to test recovery with the actual film.');
+    const rehearsal = await rehearsalServer(testInfo);
+    const { server } = rehearsal;
+    try {
+      await server.listen();
+      if (fault === 'stalled video frames') {
+        // Simulate a decoder that still advances the audio clock but stops
+        // delivering pictures to the compositor until its source is reloaded.
+        await page.addInitScript(() => {
+          const native = HTMLVideoElement.prototype.requestVideoFrameCallback;
+          HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+            const deliver = (now, info) => {
+              if (window.suppressPictures) native.call(this, deliver);
+              else callback(now, info);
+            };
+            return native.call(this, deliver);
+          };
+        });
+      }
+      const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+      await page.goto(origin + '/ommf-front-view/');
+      await expect(page.getByRole('status')).toContainText('展示開始を待っています');
+      await page.locator('body').click({ position: { x: 10, y: 10 } });
+      const { transport } = rehearsal;
+      const { runId, offset } = transport.command('start');
+      rehearsal.advance(120);
+      await expect.poll(() => mediaTime(page)).toBeGreaterThan(offset + 119);
+      await expect.poll(() => brightness(page)).toBe(1);
+      await expect.poll(() => pictureBrightness(page)).toBeGreaterThan(15);
+      const before = await mediaTime(page);
+
+      if (fault === 'failed media response') {
+        // The corrupt first response produces a real native MediaError. The
+        // same URL immediately serves the healthy local film on the next load.
+        await page.route('**/ommf-show/media/front.mp4*', route =>
+          route.fulfill({ status: 200, contentType: 'video/mp4', body: 'interrupted MP4' }), { times: 1 });
+        const errorCode = await movie(page).evaluate(el => new Promise(resolve => {
+          el.addEventListener('error', () => resolve(el.error?.code), { once: true });
+          el.load();
+        }));
+        expect(errorCode).toBeGreaterThan(0);
+      } else {
+        await movie(page).evaluate((el, fault) => {
+          window.decoderStalled = true;
+          document.addEventListener('loadstart', () => {
+            window.decoderStalled = window.suppressPictures = false;
+            delete el.seeking;
+          }, { once: true, capture: true });
+          if (fault.includes('stuck seek')) {
+            el.pause();
+            Object.defineProperty(el, 'seeking', { configurable: true, get: () => true });
+          } else window.suppressPictures = true;
+        }, fault);
+        if (fault.includes('stuck seek')) {
+          // A routine slow seek should keep the projected picture visible.
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          expect(await brightness(page)).toBe(1);
+        } else {
+          await expect.poll(() => mediaTime(page)).toBeGreaterThan(before + 0.3);
+          expect(await page.evaluate(() => window.decoderStalled)).toBe(true);
+        }
+        const manual = fault.startsWith('manual');
+        if (manual) await page.keyboard.press('r');
+        await expect.poll(() => page.evaluate(() => window.decoderStalled), { timeout: manual ? 2000 : 25000 }).toBe(false);
+      }
+      await expect.poll(() => mediaTime(page), { timeout: 25000 }).toBeGreaterThan(before + 0.5);
+      await expect.poll(async () => Math.abs(await mediaTime(page) - transport.state().position - offset)).toBeLessThan(0.25);
+      await expect.poll(() => brightness(page)).toBe(1);
+      await expect.poll(() => pictureBrightness(page)).toBeGreaterThan(15);
+      await expect(movie(page)).toHaveJSProperty('muted', false);
+      const presented = () => movie(page).evaluate(el => {
+        const { totalVideoFrames, droppedVideoFrames } = el.getVideoPlaybackQuality();
+        return totalVideoFrames - droppedVideoFrames;
+      });
+      const firstPicture = await presented();
+      await expect.poll(presented).toBeGreaterThan(firstPicture + 1);
+      const meter = await audioMeter(page);
+      await expect.poll(() => meter.evaluate(readPeak => readPeak())).toBeGreaterThan(0.001);
+      await meter.dispose();
+      expect(transport.state()).toMatchObject({ runId, loop: 1, status: 'playing' });
+    } finally {
+      await page.close();
+      await server.close();
+    }
+  });
+}

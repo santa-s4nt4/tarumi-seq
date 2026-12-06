@@ -1,4 +1,5 @@
 import { connectShow } from './show-client.js';
+import { createProjector } from './show-projector.js';
 
 const role = { '/ommf-front-view': 'front', '/ommf-side-view': 'side', '/ommf-map': 'map' }[location.pathname.replace(/\/$/, '')];
 const titles = { front: '正面映像', side: '側面映像', map: '地図' };
@@ -7,18 +8,19 @@ const stage = document.getElementById('stage');
 const notice = document.getElementById('show-notice');
 const message = document.getElementById('show-message');
 const fullscreen = document.getElementById('show-fullscreen');
+const retry = document.getElementById('show-retry');
 const startVideo = document.getElementById('show-play');
 if (role === 'front') startVideo.textContent = '正面の音声を有効にする';
-let video, map, initialized = false, failure, blocked = false, lastRun, lastNotice;
-let opacity = 0, needsAlign = true, lastSeek = -Infinity, playRequest;
+let projector, map, failure, lastRun, lastNotice;
+let opacity = 0;
 
 function brightness(value) {
   if (opacity === value) return;
   opacity = value;
   stage.style.opacity = String(value);
 }
-function updateNotice(value, standby = false, needsGesture = false) {
-  const key = [value, standby, needsGesture].join('|');
+function updateNotice(value, { standby, needsGesture, canRetry } = {}) {
+  const key = [value, standby, needsGesture, canRetry].join('|');
   if (lastNotice === key) return;
   lastNotice = key;
   message.textContent = value || '';
@@ -26,98 +28,61 @@ function updateNotice(value, standby = false, needsGesture = false) {
   document.body.classList.toggle('presenting', !value);
   fullscreen.hidden = !standby || !document.fullscreenEnabled;
   startVideo.hidden = !needsGesture;
+  retry.hidden = !canRetry;
 }
 function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else document.documentElement.requestFullscreen?.().catch(() => {});
 }
-function playVideo(fromGesture = false) {
-  if (!fromGesture && (playRequest || blocked || !video.paused || video.ended)) return;
-  const request = video.play();
-  playRequest = request;
-  request.catch(error => {
-    if (playRequest !== request || error.name !== 'NotAllowedError') return;
-    // Keep the projector in sync while waiting for permission to play sound.
-    if (role === 'front' && !video.muted) video.muted = true;
-    else blocked = true;
-  }).finally(() => { if (playRequest === request) playRequest = undefined; });
+function retryDisplay() {
+  if (projector) projector.reload();
+  else location.reload();
 }
 fullscreen.onclick = toggleFullscreen;
+retry.onclick = retryDisplay;
 startVideo.onclick = () => {
-  if (!video || client.state?.status !== 'playing') return;
-  blocked = false;
-  if (role === 'front') video.muted = false;
-  playVideo(true);
+  if (client.state?.status === 'playing') projector?.allowPlayback();
 };
 window.addEventListener('dblclick', event => { if (!event.target.closest('button')) toggleFullscreen(); });
+window.addEventListener('keydown', event => {
+  if (role !== 'map' && event.code === 'KeyR' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey) retryDisplay();
+});
 
 const client = connectShow(role, { onConnection(connected) {
   if (!connected) {
     brightness(0);
-    video?.pause();
+    projector?.pause();
     map?.reset();
-    needsAlign = true;
     updateNotice('展示サーバーに再接続しています…');
   }
 } });
 
-function syncVideo(t, state, now) {
-  if (!video || video.readyState < HTMLMediaElement.HAVE_METADATA || !Number.isFinite(video.duration)) return false;
-  const mediaTime = Math.max(0, t + (role === 'front' ? state.offset : 0));
-  const holdFront = role === 'front' && mediaTime >= video.duration;
-  // The final audio packet outlasts the last cab picture. Let an in-sync
-  // player finish naturally; late joiners seek directly to a decoded still.
-  if (holdFront && state.status === 'playing' && !video.paused && !video.ended &&
-      video.duration - video.currentTime < 0.28) return true;
-  const target = holdFront ? Math.max(0, video.duration - 0.05) : Math.min(video.duration, mediaTime);
-  const shouldPlay = state.status === 'playing' && mediaTime < video.duration;
-  if (!shouldPlay && !video.paused) video.pause();
-  if (video.seeking) return false;
-  const delta = target - video.currentTime;
-  const largeDrift = Math.abs(delta) > 0.28 && now - lastSeek > 1000;
-  const adjustPaused = !shouldPlay && (Math.abs(delta) > 0.05 || (holdFront && video.ended));
-  if ((needsAlign && Math.abs(delta) > 0.025) || largeDrift || adjustPaused) {
-    brightness(0);
-    video.currentTime = target;
-    lastSeek = now;
-    needsAlign = false;
-    return false;
-  }
-  needsAlign = false;
-  if (shouldPlay && !blocked) {
-    const speed = Math.abs(delta) < 0.025 ? 1 : 1 + Math.max(-0.08, Math.min(0.08, delta * 0.4));
-    if (Math.abs(video.playbackRate - speed) > 0.005) video.playbackRate = speed;
-    playVideo();
-  }
-  return (!shouldPlay || !blocked) && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
-}
 function render(now) {
   requestAnimationFrame(render);
   const state = client.state, t = client.position();
-  if (failure || !initialized || !state || t === null) {
+  if (failure || !(projector || map) || !state || t === null) {
     brightness(0);
-    updateNotice(failure || (!state ? '展示サーバーに接続しています…' : '表示を準備しています…'));
+    updateNotice(failure || (!state ? '展示サーバーに接続しています…' : '表示を準備しています…'), { canRetry: !!failure });
     return;
   }
   const run = [state.sessionId, state.runId, state.loop].join('/');
   if (run !== lastRun) {
     brightness(0);
     map?.reset();
-    needsAlign = true;
+    projector?.realign();
     lastRun = run;
   }
-  if (state.status === 'stopped') {
-    if (video) syncVideo(0, state, now);
-    brightness(0);
-    updateNotice(titles[role] + ' · Mac mini 1での展示開始を待っています。', true);
-    return;
-  }
-  let ready = true;
-  if (video) ready = syncVideo(t, state, now);
-  else map.render(t, { status: state.status });
-  const needsGesture = video && state.status === 'playing' &&
-    t + (role === 'front' ? state.offset : 0) < video.duration && (blocked || (role === 'front' && video.muted));
-  updateNotice(needsGesture ? 'この画面で再生を許可してください。' : '', false, needsGesture);
+  const ready = projector ? projector.sync(t, state, now) : true;
+  const recovering = projector?.recovering;
+  const needsGesture = projector?.needsGesture(t, state);
+  const standby = state.status === 'stopped';
+  let text = '';
+  if (needsGesture) text = 'この画面で再生を許可してください。';
+  else if (recovering) text = titles[role] + 'を読み込み直しています。';
+  else if (standby) text = titles[role] + ' · Mac mini 1での展示開始を待っています。';
+  updateNotice(text, { standby, needsGesture, canRetry: recovering });
+  if (standby) { brightness(0); return; }
+  map?.render(t, { status: state.status });
   const fade = Math.max(0.001, state.fadeSeconds);
   brightness(ready ? Math.max(0, Math.min(1, t / fade, (state.duration - t) / fade)) : 0);
 }
@@ -130,17 +95,9 @@ try {
     const { createShowMap } = await import('./show-map.js');
     map = await createShowMap(stage, data.timeline, data.railway);
   } else {
-    if (!data.mediaAvailable[role]) throw new Error('Mac mini 1の mov/ に' + titles[role] + 'のMP4を配置し、このページを再読み込みしてください。');
-    video = document.createElement('video');
-    video.muted = role !== 'front';
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.setAttribute('aria-label', titles[role]);
-    video.addEventListener('error', () => { failure = titles[role] + 'のMP4を読み込めません。Mac mini 1の mov/ を確認して再読み込みしてください。'; });
-    video.src = data.media[role];
-    stage.append(video);
+    if (!data.mediaAvailable[role]) throw new Error('Mac mini 1の mov/ に' + titles[role] + 'のMP4を配置し、この画面を再読み込みしてください。');
+    projector = createProjector(stage, role, data.media[role], titles[role]);
   }
-  initialized = true;
 } catch (error) {
-  failure = error.message || '展示画面を読み込めません。ページを再読み込みしてください。';
+  failure = error.message || '展示画面を読み込めません。この画面を再読み込みしてください。';
 }
