@@ -45,6 +45,8 @@ export function createLineMap(container, profile, stations, river, onSelect) {
   }
   line(river, 'line-river');
   line(profile.railway.coordinates, 'line-track');
+  for (const bridge of profile.railway.bridges ?? []) line(profile.section(bridge.start, bridge.end), 'line-bridge');
+  for (const tunnel of profile.railway.tunnels ?? []) line(profile.section(tunnel.start, tunnel.end), 'line-tunnel');
   const first = stations.find(station => station.order === 9), last = stations.find(station => station.order === 19);
   const section = profile.section(first.s, last.s);
   line(river, 'line-overview-river');
@@ -63,10 +65,7 @@ export function createLineMap(container, profile, stations, river, onSelect) {
   document.fonts.ready.then(() => { labelSizes.clear(); draw(); });
   const points = section.map(([lon, lat]) => xy(lat, lon)), xs = points.map(p => p[0]), ys = points.map(p => p[1]);
   const west = Math.min(...xs), east = Math.max(...xs), north = Math.max(...ys), south = Math.min(...ys);
-  const gpsMarker = document.createElement('div');
-  gpsMarker.className = 'gps-marker'; gpsMarker.setAttribute('aria-label', 'GPS測位位置');
-  gpsMarker.setAttribute('role', 'img'); gpsMarker.hidden = true; container.append(gpsMarker);
-  let gpsPoint = null;
+  let gpsMarker, gpsPoint;
   const markers = new Map();
   let latest = [], focus = null, mode = 'overview', overview = true, motion, lastView, frame;
 
@@ -88,8 +87,15 @@ export function createLineMap(container, profile, stations, river, onSelect) {
     lastView = { center, scale, screenX, screenY };
     const left = screenX - center[0] * scale, top = screenY + center[1] * scale;
     paths.style.transform = `translate(${left}px, ${top}px) scale(${scale})`;
-    gpsMarker.hidden = !gpsPoint;
+    if (gpsMarker) gpsMarker.hidden = !gpsPoint;
     if (gpsPoint) {
+      if (!gpsMarker) {
+        gpsMarker = document.createElement('div');
+        gpsMarker.className = 'gps-marker';
+        gpsMarker.setAttribute('aria-label', 'GPS測位位置');
+        gpsMarker.setAttribute('role', 'img');
+        container.append(gpsMarker);
+      }
       const [x, y] = xy(gpsPoint.latitude, gpsPoint.longitude);
       gpsMarker.style.left = `${left + x * scale}px`;
       gpsMarker.style.top = `${top - y * scale}px`;
@@ -130,8 +136,10 @@ export function createLineMap(container, profile, stations, river, onSelect) {
     for (const { run, longitude, latitude } of latest) {
       const [x, y] = xy(latitude, longitude);
       const marker = markers.get(run);
-      const s = profile.project(longitude, latitude).s;
-      marker.hidden = overview && (s < first.s - 1 || s > last.s + 1);
+      if (overview) {
+        const s = profile.project(longitude, latitude).s;
+        marker.hidden = s < first.s - 1 || s > last.s + 1;
+      } else marker.hidden = false;
       marker.classList.toggle('is-followed', focus?.run === run);
       marker.style.left = `${left + x * scale}px`;
       marker.style.top = `${top - y * scale}px`;

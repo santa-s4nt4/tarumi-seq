@@ -11,6 +11,8 @@ export async function liveRequest(resource, { method = 'GET', token, body, signa
   if (!response.ok) {
     const error = new Error('HTTP ' + response.status);
     error.status = response.status;
+    const detail = await response.json().catch(() => null);
+    if (typeof detail?.message === 'string') error.detail = detail.message;
     throw error;
   }
   return method === 'HEAD' ? null : response.json();

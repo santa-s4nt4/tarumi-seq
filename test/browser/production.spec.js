@@ -33,7 +33,7 @@ test('production artifacts exclude the Console, QR relay and local exhibit captu
   const built=fs.readdirSync('dist/assets').filter(n=>n.endsWith('.js')).map(n=>fs.readFileSync('dist/assets/'+n,'utf8')).join('');
   expect(built).not.toContain('performance-qr');expect(built).not.toContain('gps-links');expect(built).not.toContain('request-json');
   expect(built).not.toContain('tarumi-api.santanaruse.workers.dev');
-  for (const marker of ['/ommf/publish', '/ommf/subscribe', '/ommf-show/ws', 'tarumi.ommf.cue', 'setCaptureHandleConfig', 'Page.startScreencast', 'image2pipe', '__ommfSync', '__ommfReplica']) {
+  for (const marker of ['/performance/phone-links', 'performance-picker', '/ommf/publish', '/ommf/subscribe', '/ommf-show/ws', 'tarumi.ommf.cue', 'setCaptureHandleConfig', 'Page.startScreencast', 'image2pipe', '__ommfSync', '__ommfReplica']) {
     expect(built).not.toContain(marker);
   }
   expect(fs.readFileSync('dist/index.html','utf8')).not.toContain('request-json');

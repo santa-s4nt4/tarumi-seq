@@ -42,3 +42,37 @@ test('HTTP pages and unavailable geolocation fail without starting a watch', asy
   const unsupported = new LiveSession({ secure: true, geolocation: null, wakeLock: null, onFix() {}, onStatus: s => statuses.push(s) });
   await unsupported.start(); assert.deepEqual(statuses, ['unsupported']);
 });
+
+test('performance sampling requests at 10 Hz with one outstanding read and delivers each new measurement once', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const requests = [], fixes = [];
+  let watch;
+  const session = new LiveSession({ sampleIntervalMs: 100, wakeLock: null, secure: true, onStatus() {},
+    onFix: position => fixes.push(position.timestamp), geolocation: {
+      watchPosition(ok) { watch = ok; return 1; }, clearWatch() {},
+      getCurrentPosition(ok, error, options) { requests.push({ ok, error, options }); },
+    } });
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, 0);
+  await session.start();
+  watch({ timestamp: 1000 });
+  t.mock.timers.tick(500);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].options, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
+  requests[0].ok({ timestamp: 1000 });
+  t.mock.timers.tick(100);
+  requests[1].ok({ timestamp: 1100 });
+  watch({ timestamp: 1050 });
+  watch({ timestamp: 1200 });
+  t.mock.timers.tick(100);
+  const oldWatch = watch;
+  session.stop('hidden');
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, 3);
+  await session.start();
+  requests[2].ok({ timestamp: 1300 });
+  oldWatch({ timestamp: 1300 });
+  watch({ timestamp: 1400 });
+  assert.deepEqual(fixes, [1000, 1100, 1200, 1400]);
+  session.stop();
+});

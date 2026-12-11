@@ -141,8 +141,9 @@ export function simulationPrediction(simulation, time, river) {
     river: { name: '根尾川', ...riverNormal(simulation.nodes, river, { point: xy(location.latitude, location.longitude), s }) } };
 }
 
-export function scheduledEventsAt(run, time, s) {
-  const upcoming = run.events.filter(event => event.type === 'station' ? event.terminal || time < event.departureT : event.t >= time)
+export function scheduledEventsAt(run, time, s, stoppedStationS) {
+  const upcoming = run.events.filter(event => event.type === 'station'
+    ? event.terminal || time < event.departureT || (stoppedStationS != null && event.globalS === stoppedStationS) : event.t >= time)
     .map(event => ({ ...event, etaSeconds: Math.max(0, event.t - time), distanceMeters: Math.abs(event.globalS - s),
       arrived: event.type === 'station' && time >= event.t, departureEtaSeconds: event.departureT === null ? null : Math.max(0, event.departureT - time) }));
   const tunnel = run.tunnels.find(tunnel => time >= tunnel.entryT && time < tunnel.exitT);

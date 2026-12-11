@@ -61,18 +61,19 @@ export function createShowTransport({
     onState(state());
   }
 
-  function emitCue(event, loop, origin) {
-    const packet = {
+  function packetFor(event, loop, origin, runId, sequence, start, cameraOffset) {
+    return {
       protocol: 'tarumi.ommf.cue', version: 1,
-      sessionId, runId, sequence: ++sequence, id: runId + ':' + sequence, loop,
+      sessionId, runId, sequence, id: runId + ':' + sequence, loop,
       type: event.type, origin, featureId: event.featureId ?? null, name: event.name ?? null,
       labelSource: origin === 'timeline' ? event.source ?? null : null,
       confirmed: origin === 'timeline' ? event.confirmed === true : null,
-      sideSeconds: roundSeconds(sideStart + event.at), cabSeconds: roundSeconds(sideStart + event.at + offset), sentAt: wallNow(),
+      sideSeconds: roundSeconds(start + event.at), cabSeconds: roundSeconds(start + event.at + cameraOffset), sentAt: wallNow(),
     };
-    lastCue = packet;
+  }
+
+  function sendPacket(packet, completed) {
     if (!target.host) return;
-    const recipient = target;
     if (!socket) {
       socket = createSocket('udp4');
       socket.on('error', error => {
@@ -81,15 +82,31 @@ export function createShowTransport({
         publish();
       });
     }
+    try {
+      socket.send(Buffer.from(JSON.stringify(packet), 'utf8'), target.port, target.host, completed);
+    } catch (error) { completed(error); }
+  }
+
+  function emitCue(event, loop, origin) {
+    const packet = packetFor(event, loop, origin, runId, ++sequence, sideStart, offset);
+    lastCue = packet;
+    const recipient = target;
     const completed = error => {
       if (closed || runId !== packet.runId || recipient !== target || packet.sequence < lastDelivery) return;
       lastDelivery = packet.sequence;
       const message = error?.message ?? null;
       if (message !== sendError) { sendError = message; publish(); }
     };
-    try {
-      socket.send(Buffer.from(JSON.stringify(packet), 'utf8'), recipient.port, recipient.host, completed);
-    } catch (error) { completed(error); }
+    sendPacket(packet, completed);
+  }
+
+  function performanceOutput() {
+    const id = randomUUID();
+    let number = 0;
+    return (event, completed) => {
+      const packet = packetFor(event, 1, event.origin, id, ++number, 0, 0);
+      sendPacket(packet, completed);
+    };
   }
 
   function dispatchThrough(time) {
@@ -160,5 +177,5 @@ export function createShowTransport({
     if (socket) socket.close();
   }
 
-  return { state, command, close };
+  return { state, command, close, performanceOutput };
 }

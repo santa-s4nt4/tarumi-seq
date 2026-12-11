@@ -1,99 +1,185 @@
 import qrcode from 'qrcode-generator';
+import { LIVE_FRESH_MS } from './live-prediction.js';
 import { liveRequest } from './live-api.js';
+import { PERFORMANCE_GPS_LIMITS } from '../dev/ommf/performance-run.js';
 
-export function createPerformanceLink({ onFix, onState, onView, onOpen, onClose }) {
-  const params = new URLSearchParams(location.hash.slice(1));
-  const viewer = params.has('view');
-  const dialog = document.createElement('dialog'); dialog.className = 'performance-dialog'; dialog.id = 'performance-qr';
-  dialog.setAttribute('aria-label', viewer ? 'PCとの画面連携' : 'スマホのGPSと連携');
-  dialog.innerHTML = `<h2>${viewer ? 'PCと画面を共有' : 'スマホと連携'}</h2>
-    <p>${viewer ? 'PCで選択した列車・視点を表示します。' : '乗車するスマホでQRコードを読み取ってください。<br>接続すると地図に切り替わります。'}</p>
-    <img alt="スマホのGPS送信画面を開くQRコード" hidden><p class="performance-link-status" role="status"></p>
+const linksPath = '/performance/phone-links';
+const storageKey = 'tarumi-performance-phone-reader';
+
+export function createPerformanceLink({ onFix, onState, direction, onDirection }) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'performance-dialog';
+  dialog.id = 'performance-qr';
+  dialog.setAttribute('aria-labelledby', 'phone-heading');
+  dialog.innerHTML = `<h2 id="phone-heading">スマホと連携</h2>
+    <p>同じWi-FiのiPhoneでQRコードを読み取り、GPS送信を開始してください。</p>
+    <fieldset class="performance-direction" id="performance-direction"><legend>進行方向</legend>
+      <div class="direction-tabs">
+        <button type="button" value="front">往路<span>樽見方面</span></button>
+        <button type="button" value="back">復路<span>本巣方面</span></button>
+        <button type="button" value="">自動判定</button>
+      </div>
+    </fieldset>
+    <img alt="スマホのGPS送信画面を開くQRコード" hidden>
+    <p class="performance-link-status" role="status"></p>
     <button class="performance-retry" hidden>新しいQRコードを作る</button>
-    <details class="performance-links" hidden><summary>接続リンク・iPadで見る</summary>
-      <p>スマホで「GPSを送信する」を押すと補正を開始します。</p><a class="sender-link" target="_blank" rel="noopener">スマホ送信画面を開く</a>
-      <p>同じWi-FiのiPadで、以下の閲覧リンクを開いてください。</p><input readonly aria-label="iPad閲覧リンク"><button class="copy-view">閲覧リンクをコピー</button>
-      <p>スマホのGPSにはHTTPSが必要です。初回はローカル証明書を信頼してから接続してください。</p></details>`;
+    <button class="performance-continue">運転画面へ</button>
+    <details class="performance-links"><summary>接続リンク・iPadで見る</summary>
+      <a class="sender-link" hidden target="_blank" rel="noopener">スマホ送信画面を開く</a>
+      <p>初回は証明書をiPhoneに転送し、インストール後に「設定 → 一般 → 情報 → 証明書信頼設定」で有効にしてください。<br>
+        <a href="/performance/phone-ca.crt" download>iPhone用の証明書をダウンロード</a></p>
+      <p>iPadの閲覧リンク</p><input readonly aria-label="iPad閲覧リンク"><button class="copy-view">閲覧リンクをコピー</button>
+    </details>`;
   document.body.append(dialog);
   dialog.addEventListener('cancel', event => event.preventDefault());
-  dialog.addEventListener('close', onClose);
-  const $ = selector => dialog.querySelector(selector), info = $('.performance-link-status');
-  let link, timer, opening = false, lastTimestamp = 0, openedAt = 0, pendingView, publishing = false, restoreView = true;
-  const storageKey = 'tarumi-performance-session';
-  const valid = item => /^[a-f0-9-]{36}$/.test(item?.id) && /^[a-f0-9]{64}$/.test(item?.reader);
-  if (viewer) link = { id: params.get('view'), reader: params.get('key'), expiresAt: Infinity };
-  else try { const saved = JSON.parse(sessionStorage.getItem(storageKey)); if (valid(saved) && saved.expiresAt > Date.now()) link = saved; } catch { /* storage optional */ }
-  function status(message) { info.textContent = message; onState(message); }
-  function unavailable(message) {
-    clearTimeout(timer); link = null;
-    if (!viewer) try { sessionStorage.removeItem(storageKey); } catch { /* optional */ }
-    $('img').hidden = $('.performance-links').hidden = true;
-    $('.performance-retry').hidden = viewer; status(message);
-    if (!dialog.open) { onOpen(); dialog.showModal(); }
-  }
-  function invitations() {
-    if (viewer || !link?.writer) return;
-    const origin = typeof __PHONE_DEV_ORIGIN__ === 'string' ? __PHONE_DEV_ORIGIN__ : location.origin;
-    const sender = new URL(import.meta.env.BASE_URL + 'performance/', origin);
-    sender.hash = new URLSearchParams({ 'gps-send': link.id, key: link.writer });
-    const qr = qrcode(0, 'M'); qr.addData(sender.href); qr.make();
-    $('img').src = qr.createDataURL(5, 4); $('img').hidden = false;
-    $('.sender-link').href = sender.href;
-    const shared = new URL(import.meta.env.BASE_URL + 'performance/', origin.replace(':5174', ':5173').replace('https:', 'http:'));
-    shared.hash = new URLSearchParams({ view: link.id, key: link.reader });
-    $('input').value = shared.href; $('.performance-links').hidden = false;
-  }
-  async function poll(current) {
-    if (link !== current) return;
-    try {
-      const result = await liveRequest('gps-links/' + current.id, { token: current.reader });
-      if (link !== current) return;
-      current.expiresAt = result.expiresAt;
-      if (viewer || restoreView) onView(result.view);
-      restoreView = false;
-      if (dialog.open && (viewer ? Boolean(result.view) : result.joinedAt >= openedAt && result.joinedAt > 0)) dialog.close();
-      if (result.position && Date.now() - result.position.timestamp <= 3000) {
-        status('スマホGPS受信中');
-        if (result.position.timestamp > lastTimestamp) { lastTimestamp = result.position.timestamp; onFix(result.position); }
-      } else status(result.position ? 'GPS更新待ち · ダイヤで追従中' : viewer ? 'PCの列車選択を待っています' : 'スマホでGPS送信を開始してください');
-    } catch (error) {
-      if (link !== current) return;
-      if (error.status === 404 || Date.now() >= current.expiresAt) { unavailable('連携が終了しました。新しいリンクで接続してください。'); return; }
-      status('PCとの通信を再試行しています');
+  const $ = selector => dialog.querySelector(selector);
+  const choices = dialog.querySelectorAll('.direction-tabs button');
+  function markDirection() {
+    for (const button of choices) {
+      const selected = button.value === direction;
+      button.classList.toggle('selected', selected);
+      button.setAttribute('aria-pressed', String(selected));
     }
-    if (link === current) timer = setTimeout(() => poll(current), 850);
+  }
+  markDirection();
+  let link, timer, staleTimer, controller, generation = 0, opening = false, openedAt = 0, lastTimestamp = 0, lastReceipt = 0, lastResult;
+  function status(message, notice = '') {
+    const node = $('.performance-link-status');
+    if (node.textContent !== message) node.textContent = message;
+    onState(message, notice);
+  }
+  function setViewerLink(hostname) {
+    const shared = new URL('/performance/view/', location.origin);
+    shared.hostname = hostname;
+    $('input').value = shared.href;
+  }
+  setViewerLink(typeof __PHONE_DEV_ORIGIN__ === 'string' ? new URL(__PHONE_DEV_ORIGIN__).hostname : location.hostname);
+  function showInvitation({ phoneOrigin, id, writer }) {
+    const sender = new URL(import.meta.env.BASE_URL + 'performance/phone/', phoneOrigin);
+    const params = new URLSearchParams({ 'gps-send': id, key: writer });
+    if (direction) params.set('direction', direction);
+    sender.hash = params;
+    const qr = qrcode(0, 'M');
+    qr.addData(sender.href);
+    qr.make();
+    $('img').src = qr.createDataURL(5);
+    $('img').hidden = false;
+    $('.sender-link').href = sender.href;
+    $('.sender-link').hidden = false;
+    setViewerLink(sender.hostname);
+  }
+  function unavailable(message) {
+    $('img').hidden = $('.sender-link').hidden = true;
+    $('.performance-retry').hidden = false;
+    status(message, 'GPS未接続');
+  }
+  for (const button of choices) button.onclick = () => {
+    if (direction === button.value) return;
+    direction = button.value;
+    markDirection();
+    const result = onDirection(direction);
+    if (result) {
+      lastResult = result;
+      status(result.message, result.notice);
+    }
+    if (link) showInvitation(link);
+  };
+  function stopReading() {
+    clearTimeout(timer);
+    clearTimeout(staleTimer);
+    controller?.abort();
+  }
+  function receive(result) {
+    if (dialog.open && result.joinedAt >= openedAt) dialog.close();
+    const position = result.position;
+    if (!position) return status('iPhoneのGPS送信を待っています。', 'GPS未受信');
+    const now = Date.now(), age = Math.max(0, now - position.timestamp);
+    const waiting = () => status('新しいGPS測位を待っています。', 'GPS更新待ち');
+    if (age > PERFORMANCE_GPS_LIMITS.maxAgeMs) return waiting();
+    if (position.timestamp < lastTimestamp) return;
+    if (position.timestamp > lastTimestamp) {
+      lastTimestamp = position.timestamp;
+      lastReceipt = now;
+      lastResult = onFix(position);
+    }
+    const remaining = Math.min(LIVE_FRESH_MS - (now - lastReceipt), PERFORMANCE_GPS_LIMITS.maxAgeMs - age);
+    if (remaining <= 0 || !lastResult) return waiting();
+    status(lastResult.message, lastResult.notice);
+    clearTimeout(staleTimer);
+    staleTimer = setTimeout(waiting, remaining);
+  }
+  async function listen(current, version) {
+    controller = new AbortController();
+    let retryMs = 150;
+    try {
+      const response = await fetch(linksPath + '/' + current.id, { cache: 'no-store', signal: controller.signal,
+        headers: { Authorization: 'Bearer ' + current.reader, Accept: 'application/x-ndjson' } });
+      if (version !== generation) return;
+      if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
+      if (response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
+        const reader = response.body.getReader(), decoder = new TextDecoder();
+        let buffer = '';
+        while (version === generation) {
+          const { done, value } = await reader.read();
+          if (done || version !== generation) break;
+          buffer += decoder.decode(value, { stream: true });
+          const records = buffer.split('\n');
+          buffer = records.pop();
+          for (const record of records) if (record) receive(JSON.parse(record));
+        }
+      } else {
+        // Older servers return a single snapshot.
+        const result = await response.json();
+        if (version === generation) receive(result);
+      }
+    } catch (error) {
+      if (version !== generation) return;
+      controller.abort();
+      clearTimeout(staleTimer);
+      if (error.status === 404 || Date.now() >= current.expiresAt) {
+        link = null;
+        unavailable('連携が終了しました。新しいQRコードで接続してください。');
+        return;
+      }
+      retryMs = 500;
+      status('GPSの接続を再試行しています。', 'GPS通信待ち');
+    }
+    if (version === generation) timer = setTimeout(() => listen(current, version), retryMs);
   }
   async function open() {
     openedAt = Date.now();
-    if (!dialog.open) { onOpen(); dialog.showModal(); }
+    if (!dialog.open) dialog.showModal();
     if (opening) return;
-    if (viewer && !valid(link)) { unavailable('閲覧リンクが無効です。PCのメニューからリンクを開き直してください。'); return; }
-    if (!link) {
-      opening = true; $('.performance-retry').hidden = true; status('接続を準備しています');
-      try {
-        link = await liveRequest('gps-links', { method: 'POST' });
-        try { sessionStorage.setItem(storageKey, JSON.stringify(link)); } catch { /* optional */ }
-      } catch { unavailable('接続を準備できません。ローカルAPIの起動を確認してください。'); }
-      finally { opening = false; }
-    }
-    if (link) { invitations(); clearTimeout(timer); poll(link); }
-  }
-  async function flush() {
-    if (publishing || viewer || !link) return;
-    publishing = true;
+    if (link && Date.now() < link.expiresAt) return;
+    opening = true;
+    const version = ++generation;
+    stopReading();
+    $('.performance-retry').hidden = $('img').hidden = $('.sender-link').hidden = true;
+    status('QRコードを準備しています。');
     try {
-      while (pendingView && link) {
-        const next = pendingView; pendingView = null;
-        try { await liveRequest('gps-links/' + link.id, { method: 'PATCH', token: link.reader, body: next }); }
-        catch { pendingView ??= next; status('画面共有を再試行しています'); setTimeout(flush, 2000); break; }
-      }
-    } finally { publishing = false; }
+      let reader = link?.reader;
+      try { reader ??= sessionStorage.getItem(storageKey); } catch { /* storage optional */ }
+      const next = await liveRequest(linksPath, { method: 'POST', token: reader });
+      if (version !== generation) return;
+      if (next.id !== link?.id) { lastTimestamp = 0; lastResult = null; }
+      link = next;
+      try { sessionStorage.setItem(storageKey, next.reader); } catch { /* storage optional */ }
+      showInvitation(next);
+      status('iPhoneで読み取ってください。');
+      void listen(next, version);
+    } catch (error) {
+      if (version === generation) unavailable(error.detail ?? 'QRコードを準備できません。Macの開発サーバーへの接続を確認してください。');
+    } finally { opening = false; }
   }
+  $('.performance-continue').onclick = () => dialog.close();
   $('.performance-retry').onclick = open;
   $('.copy-view').onclick = async () => {
     try { await navigator.clipboard.writeText($('input').value); $('.copy-view').textContent = 'コピーしました'; }
     catch { $('input').select(); $('.copy-view').textContent = '選択したリンクをコピーしてください'; }
   };
-  window.addEventListener('pagehide', () => clearTimeout(timer));
-  return { dialog, viewer, open, publish(value) { pendingView = value; flush(); } };
+  window.addEventListener('pagehide', () => { generation++; stopReading(); });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && link) void listen(link, ++generation);
+  });
+  return { dialog, open };
 }

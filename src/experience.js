@@ -10,7 +10,7 @@ import { createCueCards } from './cue-cards.js';
 import { createRailProfile } from './rail-elevation.js';
 import { LiveTimetable } from './live-timetable.js';
 import { LivePrediction } from './live-prediction.js';
-import { activeServices, customPlan, nearestRun, directionName, serviceLabel } from './journey.js';
+import { activeServices, customPlan, nearestRun, serviceLabel } from './journey.js';
 import { positionAlong, scheduledEventsAt, serviceTime } from './simulation.js';
 import { japanDate, serviceDayEpoch, serviceDayAt } from './timetable-reference.js';
 import { mapDuration, timelineDuration } from './menu-motion.js';
@@ -19,11 +19,23 @@ import { createVideoMode } from './video-mode.js';
 import './experience.css';
 
 const base = import.meta.env.BASE_URL, url = new URL(location.href);
-let clock = debugClock(url.searchParams), exhibit;
+let route = url.pathname.slice(base.length).replace(/index\.html$/, '').split('/')[0] || 'home';
+let isCustom = route === 'custom', isVideo = route === 'video';
+const isPerformance = import.meta.env.DEV && route === 'performance';
+let player, outputMessage = '';
+let clock = debugClock(url.searchParams), exhibit, performanceHost, performanceRun, PerformanceRun, performanceGpsLimits;
 if (import.meta.env.DEV) {
   let bridge = window.__ommfSync;
   if (!bridge && window.parent !== window) {
     try { bridge = window.parent.__ommfReplica; } catch { /* Cross-origin embeds run independently. */ }
+  }
+  if (isPerformance) ({ PerformanceRun, PERFORMANCE_GPS_LIMITS: performanceGpsLimits } = await import('../dev/ommf/performance-run.js'));
+  if (isPerformance && !bridge) {
+    const { createPerformanceHost } = await import('../dev/ommf/performance-host.js');
+    bridge = performanceHost = createPerformanceHost(message => {
+      outputMessage = message;
+      player?.setOutput(message);
+    });
   }
   if (bridge) {
     const { createJourneySync } = await import('../dev/ommf/journey-sync.js');
@@ -31,9 +43,6 @@ if (import.meta.env.DEV) {
   }
 }
 const replica = import.meta.env.DEV && exhibit?.viewer;
-let route = url.pathname.slice(base.length).replace(/index\.html$/, '').split('/')[0] || 'home';
-let isCustom = route === 'custom', isVideo = route === 'video';
-const isPerformance = import.meta.env.DEV && route === 'performance';
 document.title = `${route === 'home' ? '' : route.toUpperCase() + ' | '}樽見OTO鉄道`;
 document.body.className = `experience ${route}-experience`;
 document.documentElement.dataset.theme = 'light';
@@ -46,11 +55,11 @@ document.body.insertAdjacentHTML('afterbegin', `<main class="journey-workspace">
   </div>
   <div id="journey-video" aria-label="車窓映像" hidden></div><div id="journey-reveal" aria-hidden="true"></div>
   <aside class="cue-overlay" aria-label="次の合図" hidden><div id="cue-list"></div></aside>
-  <div class="journey-instruments" hidden><p aria-label="ダイヤからの推定速度"><strong id="journey-speed">0.0</strong><span>km/h</span></p><time id="journey-clock" aria-label="${isCustom ? '再生時刻' : '現在時刻'}"></time></div>
+  <div class="journey-instruments" hidden><p aria-label="${isPerformance ? '列車の速度' : 'ダイヤからの推定速度'}"><strong id="journey-speed">0.0</strong><span>km/h</span>${isPerformance ? '<small id="journey-position-source"></small>' : ''}</p><time id="journey-clock" aria-label="${isCustom ? '再生時刻' : '現在時刻'}"></time></div>
   <div class="journey-legend" aria-label="地図の凡例"><span><i class="river"></i>河川</span><span><i class="bridge"></i>橋梁</span><span><i class="tunnel"></i>トンネル</span></div>
   <p id="journey-status" role="status"></p>
-  ${isPerformance ? '<div class="performance-controls" hidden><label>乗車列車 <select id="performance-train" aria-label="乗車列車"><option value="">GPSから自動選択</option></select></label><span id="performance-status" role="status"></span></div>' : ''}
-  </section></main><div id="timeline-slot" hidden></div>
+  </section></main>
+  <div id="timeline-slot" hidden></div>
 `);
 const $ = id => document.getElementById(id), panel = document.querySelector('.map-panel');
 const cueOverlay = panel.querySelector('.cue-overlay');
@@ -95,8 +104,9 @@ showLabel();
 const countdown = createCueCountdown(panel);
 const queue = new CueQueue();
 let profile, map, fleet, timetable, railway, stations, selected, plan, timeline, menu, phone, gps, video;
-let time = 0, playing = false, resumeAfterMenu = false, view = 'normal', lastFrame, lastMap = -Infinity, measured = null;
-let menuHasTrain = false, menuTransitionDuration = 0;
+let performanceDirection = '', latestPhonePosition, lastSavedAt = -Infinity, lastControlsAt = -Infinity;
+let time = 0, playing = false, resumeAfterMenu = false, view = 'normal', lastFrame, lastMap = -Infinity;
+let holdTerminal = false, menuHasTrain = false, menuTransitionDuration = 0;
 let selection, returnTimer, timelineMotion = 0, timelineAnimations = [], seekRevision = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && isCustom && !replica) {
@@ -112,8 +122,9 @@ function tunnelTarget(target) {
 }
 const renderCueCards = createCueCards($('cue-list'));
 const renderCards = events => renderCueCards(events, {
-  title: event => `${event.name}${event.type === 'station' ? '駅' : tunnelTarget(event.target)}まで`,
-  note: event => event.arrived ? '停車中' : !isCustom && selected?.delay ? `${selected.delay}秒遅れ` : '',
+  title: event => isPerformance && event.arrived && performanceRun?.motion?.stationS === event.globalS ? event.name + '駅に到着'
+    : `${event.name}${event.type === 'station' ? '駅' : tunnelTarget(event.target)}まで`,
+  note: event => event.arrived ? '停車中' : !isCustom && selected?.delay ? `${Math.round(Math.abs(selected.delay))}秒${selected.delay < 0 ? '早め' : '遅れ'}` : '',
 });
 function navigate(route, params) {
   const target = new URL(base + route + '/', location.origin);
@@ -208,26 +219,93 @@ function setView(mode, share = true) {
   for (const button of document.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed', String(button.dataset.view === mode));
   if (share) publishView();
 }
-function publishView() { if (phone && !phone.viewer) phone.publish({ trainId: selected?.train.id ?? null, date: japanDate(Date.now()), delay: selected?.delay ?? 0, mode: view }); }
+function savePerformanceRun() {
+  const state = { epoch: selected?.epoch, train: selected?.train.id, direction: performanceDirection, delay: selected?.delay, view, holdTerminal,
+    manualSince: performanceRun?.manualSince, motion: performanceRun?.motion, lastMovingSpeed: performanceRun?.lastMovingSpeed };
+  try { sessionStorage.setItem('performance-run', JSON.stringify(state)); } catch { /* storage optional */ }
+  lastSavedAt = performance.now();
+}
+function publishView({ gpsUpdate = false } = {}) {
+  if (!performanceHost) return;
+  if (!gpsUpdate || performance.now() - lastSavedAt >= 1000) savePerformanceRun();
+  exhibit.sample(performance.now(), true);
+}
+function resetPosition() {
+  map.reset(); queue.reset(); countdown.update(null); lastMap = lastControlsAt = -Infinity;
+}
 function selectTrain(run, share = true) {
-  selected = run; gps?.setDirection(run.train.direction); map.reset(); queue.reset();
-  if (isPerformance) $('performance-train').value = run.train.id;
+  selected = run; holdTerminal = false;
+  run?.clearFixes();
+  if (run) gps?.setDirection(run.train.direction);
+  else gps?.reset();
+  if (isPerformance) performanceRun = run ? new PerformanceRun(run) : null;
+  resetPosition();
+  if (performanceHost) {
+    performanceHost.course = performanceRun?.points ?? [];
+    player.select(run);
+  }
   if (share) publishView();
 }
-function isMenuOpen() { return menu?.active || phone?.dialog.open; }
-function acceptFix(position) {
-  measured = position;
-  if (phone?.viewer) return;
-  const now = Date.now(), { active } = fleet.at(now);
-  if (!selected) {
-    const match = nearestRun(active, profile, position, now);
-    if (match) selectTrain(match);
+function isMenuOpen() { return menu?.active; }
+function directionRuns(runs) {
+  return performanceDirection ? runs.filter(run => run.train.direction === performanceDirection) : runs;
+}
+function setPerformanceDirection(direction) {
+  performanceDirection = direction;
+  player.setDirection(direction);
+  if (direction && selected && selected.train.direction !== direction) {
+    selectTrain(null, false);
+    const target = new URL(location.href);
+    target.searchParams.delete('train');
+    history.replaceState(null, '', target);
   }
-  if (!selected) return;
-  if (selected.protectedAt(selected.secondsAt(now))) { selected.clearFixes(); gps.reset(); return; }
-  if (gps.accept(position, now, { ignoreTunnels: true })) {
-    if (selected.observe(gps.fix, selected.secondsAt(position.timestamp))) publishView();
-  } else selected.clearFixes();
+  let result;
+  if (!selected && latestPhonePosition && Date.now() - latestPhonePosition.timestamp <= performanceGpsLimits.maxAgeMs) result = acceptFix(latestPhonePosition);
+  lastMap = -Infinity;
+  publishView();
+  return result;
+}
+function acceptFix(position) {
+  const received = Date.now(), now = clock(), { active } = fleet.at(now);
+  latestPhonePosition = position;
+  // Keep real GPS age intact even with a different service time on the demo clock.
+  position = { ...position, timestamp: now - (received - position.timestamp) };
+  if (!selected) {
+    const match = nearestRun(directionRuns(active), profile, position, now, performanceGpsLimits);
+    if (match) selectTrain(match, false);
+  }
+  if (!performanceRun) return { message: 'GPS受信中 · 乗車列車を選んでください', notice: '列車未特定' };
+  if (position.timestamp <= (performanceRun.manualSince ?? -Infinity)) {
+    return { message: '手動操作後のGPS測位を待っています', notice: 'GPS更新待ち' };
+  }
+  const motion = performanceRun.motion;
+  const heldStationS = motion?.speed === 0 && !motion.paused ? motion.stationS : undefined;
+  if (!gps.accept(position, now, { ...performanceGpsLimits, heldStationS })) {
+    const notice = gps.status === 'accuracy' ? 'GPS精度不足' : gps.status === 'off-route' ? '路線外' : 'GPS確認中';
+    return { message: 'GPSを補正に使用できません · 次の測位を待っています', notice };
+  }
+  const fix = gps.fix;
+  if ((fix.s < performanceRun.minS - fix.accuracy || fix.s > performanceRun.maxS + fix.accuracy) && !performanceRun.stoppedStation(fix)) {
+    gps.reset();
+    return { message: '選択列車の運行区間外の測位です', notice: '区間外' };
+  }
+  if (performanceRun.track(fix, now)) {
+    holdTerminal = false;
+    publishView({ gpsUpdate: true });
+  }
+  return { message: performanceRun.motion?.paused ? 'スマホGPS受信中 · 一時停止中' : 'スマホGPS受信中' };
+}
+function finishCorrection(changed) {
+  if (!changed) return;
+  holdTerminal = performanceRun.landed?.type === 'terminal_arrival';
+  seekRevision++;
+  gps.reset();
+  resetPosition(); publishView();
+}
+function togglePerformancePlayback() {
+  performanceRun?.togglePlayback(clock());
+  lastControlsAt = -Infinity;
+  publishView();
 }
 function seek(value) {
   if (import.meta.env.DEV && exhibit && !replica) seekRevision++;
@@ -261,10 +339,21 @@ function render(frame) {
     const upcoming = events.upcoming.filter(event => timeline.range.contains(event) && (event.type === 'station' || event.target === (event.featureId === events.tunnel?.id ? 'exit' : 'entrance')));
     prediction = { direction: plan.train.direction, position: { s: p.s, speedKmh: p.speed, inTunnel: Boolean(events.tunnel), tunnelId: events.tunnel?.id }, upcoming, next: { station: upcoming.find(event => event.type === 'station') } };
     timeline.update(time, playing);
-  } else if (selected?.activeAt(now)) {
+  } else if (performanceRun?.motion) {
+    prediction = performanceRun.snapshot(now);
+  } else if (selected && (selected.activeAt(now) || holdTerminal)) {
     prediction = selected.snapshot(selected.secondsAt(now));
   }
+  if (player && frame - lastControlsAt >= 80) {
+    player.update(performanceRun, now);
+    lastControlsAt = frame;
+  }
   const overview = isMenuOpen() || !prediction;
+  // A late-joining display uses the same remaining running times at a platform.
+  if (isPerformance && performanceRun?.motion?.stationS == null && prediction?.next.station?.arrived) {
+    const stop = prediction.next.station;
+    for (const event of prediction.upcoming) event.etaSeconds = Math.max(0, event.t - (stop.departureT ?? stop.t));
+  }
   const visibleEvents = queue.cards(prediction);
   if (prediction) {
     const [longitude, latitude] = profile.coordinateAt(prediction.position.s);
@@ -276,8 +365,8 @@ function render(frame) {
   for (const node of document.querySelectorAll('.journey-views,.cue-overlay')) if (node.hidden !== overview) node.hidden = overview;
   document.querySelector('.journey-instruments').hidden = !prediction || (overview && !(menu?.active && menuHasTrain));
   video?.render(frame);
-  text($('journey-status'), !overview || isMenuOpen() || route === 'home' || isVideo ? '' : isPerformance ?
-    selected ? '選択した列車は現在ダイヤ上の運行時間外です。' : 'スマホのGPSを待っています。列車を特定できない場合は、乗車列車を選んでください。' :
+  text($('journey-status'), !overview || isMenuOpen() || (replica && isPerformance) || route === 'home' || isVideo ? '' : isPerformance ?
+    selected ? '選択した列車は現在ダイヤ上の運行時間外です。' : '' :
     'この列車の運行は終了しています。メニューから別の列車を選んでください。');
   const dark = !overview && Boolean(prediction?.position.inTunnel);
   const theme = dark ? 'dark' : 'light';
@@ -285,7 +374,16 @@ function render(frame) {
   map.setDark(dark);
   if (prediction) {
     if (!overview) renderCards(visibleEvents);
-    text($('journey-speed'), prediction.position.speedKmh.toFixed(1)); text($('journey-clock'), serviceTime(seconds, true));
+    if (isPerformance) {
+      const motion = performanceRun?.motion;
+      let source = 'ダイヤ';
+      if (motion) {
+        source = performanceRun.hasFreshGps(now) ? (motion.estimatedSpeed ? 'GPS・速度推定' : 'GPS') : '位置推定';
+        if (motion.paused) source = '一時停止';
+      }
+      text($('journey-position-source'), source);
+    }
+    text($('journey-speed'), prediction.position.speedKmh?.toFixed(1) ?? '—'); text($('journey-clock'), serviceTime(seconds, true));
   }
   const countdownEvent = visibleEvents.find(event => event.type === 'tunnel');
   if (!overview && !isCustom && countdownEvent?.etaSeconds > 0 && countdownEvent.etaSeconds <= 10) {
@@ -293,19 +391,18 @@ function render(frame) {
   }
   const transitioning = document.body.classList.contains('menu-returning') || document.body.classList.contains('menu-preparing');
   countdown.update(!overview && !transitioning && countdownEvent ? { ...countdownEvent, key: countdownEvent.id, portalLabel: tunnelTarget(countdownEvent.target) } : null);
-  // Current position follows the display clock; fleet/GPS annotations below
+  // Current position follows the display clock; fleet annotations below
   // can update less often without reducing the camera's motion cadence.
-  if (frame - lastMap > 80) {
+  if (frame - lastMap > 80 || (performanceRun?.motion && !overview && map.usingLineMap)) {
     const liveChoices = menu?.visibleLiveChoices;
     const showFollowed = !overview || (menu?.active && menuHasTrain);
     const runs = liveChoices ? active.filter(run => liveChoices.some(train => train.id === run.train.id))
-      : showFollowed ? [selected ?? plan] : active;
+      : showFollowed ? [selected ?? plan] : directionRuns(active);
     const trains = runs.map(run => {
-      const p = run === plan ? prediction.position : run.snapshot(run.secondsAt(now)).position;
+      const p = prediction && (run === selected || run === plan) ? prediction.position : run.snapshot(run.secondsAt(now)).position;
       const [longitude, latitude] = profile.coordinateAt(p.s); return { run, longitude, latitude };
     });
-    const point = !overview && measured && now - measured.timestamp < 3000 ? measured.coords : null;
-    map.update(prediction, trains, point); lastMap = frame;
+    map.update(prediction, trains); lastMap = frame;
   }
   if (import.meta.env.DEV && exhibit && !replica) exhibit.sample(frame);
 }
@@ -320,7 +417,7 @@ try {
   gps = new LivePrediction(railway, stations);
   const mappedStations = railway.stations.map(station => ({ ...station, ...stations.find(item => item.order === station.order) }));
   map = createJourneyMap({ profile, stations: mappedStations, river: data[3].front.river,
-    onSelect(run) { if (!isPerformance) menu.open('live', { trainId:run.train.id,day:serviceDayAt(clock()) }); else if (!phone?.viewer) selectTrain(run); } });
+    onSelect(run) { if (!isPerformance) menu.open('live', { trainId:run.train.id,day:serviceDayAt(clock()) }); else if (performanceHost) selectTrain(run); } });
   menu = createModeMenu({ timetable, stations, now: clock, dismissible: route !== 'home',
     onLive(train) { navigate('live', { train: train.id }); }, onCustom(selection) { navigate('custom', { train: selection.trainId, day: selection.day }); },
     onVideo(direction) { navigate('video', { direction }); },
@@ -339,28 +436,59 @@ try {
   configureRoute(url);
   await slideTimeline(Boolean(plan), true);
   for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => setView(button.dataset.view);
-  $('journey-menu').onclick = () => isPerformance ? phone.open() : menu.open(isVideo ? 'video' : isCustom ? 'custom' : 'live', plan ? selection : selected ? {trainId:selected.train.id,day:serviceDayAt(clock())} : undefined);
+  $('journey-menu').onclick = () => isPerformance ? phone?.open() : menu.open(isVideo ? 'video' : isCustom ? 'custom' : 'live', plan ? selection : selected ? {trainId:selected.train.id,day:serviceDayAt(clock())} : undefined);
   if (!replica) await window.splashShown;
-  if (isPerformance) {
-    const { createPerformanceLink } = await import('./performance-link.js');
-    phone = createPerformanceLink({ onFix: acceptFix, onState(message) { text($('performance-status'), message); },
-      onView(state) {
-        if (!state || state.date !== japanDate(Date.now())) return;
-        if (state.trainId === null) { selected = null; $('performance-train').value = ''; gps.reset(); queue.reset(); }
-        const run = fleet.runs.find(run => run.train.id === state.trainId);
-        if (run) { run.delay = state.delay; if (selected !== run) selectTrain(run, false); if (view !== state.mode) setView(state.mode, false); }
-      }, onOpen() { document.body.classList.add('menu-open'); }, onClose() { document.body.classList.remove('menu-open'); map.reset(); publishView(); } });
-    const picker = $('performance-train');
-    picker.append(...fleet.runs.map(run => new Option(`${run.train.id} · ${directionName(run.train.direction)} ${serviceTime(run.start)}発`, run.train.id)));
-    picker.disabled = phone.viewer;
-    picker.onchange = () => { const run = fleet.runs.find(run => run.train.id === picker.value); if (run) selectTrain(run); else { selected = null; publishView(); } };
-    document.querySelector('.performance-controls').hidden = false;
-    if (phone.viewer) for (const button of document.querySelectorAll('[data-view]')) button.disabled = true;
-    await phone.open();
+  if (performanceHost) {
+    const [{ createPerformancePlayer }, { createPerformanceLink }] = await Promise.all([
+      import('./performance-player.js'), import('./performance-link.js'),
+    ]);
+    player = createPerformancePlayer({ runs: fleet.runs, onPair: () => phone.open(),
+      onJump: step => finishCorrection(performanceRun?.jump(step, clock())),
+      onNudge: step => finishCorrection(performanceRun?.nudge(step, clock())),
+      onPlayback: togglePerformancePlayback,
+      onTrain: id => selectTrain(fleet.runs.find(run => run.train.id === id)) });
+    player.setOutput(outputMessage);
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem('performance-run')); } catch { /* storage optional */ }
+    if (['front', 'back'].includes(saved?.direction)) {
+      performanceDirection = selected?.train.direction ?? saved.direction;
+      player.setDirection(performanceDirection);
+    }
+    phone = createPerformanceLink({ onFix: acceptFix, onState: player.setGps, direction: performanceDirection, onDirection: setPerformanceDirection });
+    const run = selected ?? directionRuns(fleet.runs).find(run => run.train.id === saved?.train && run.epoch === saved.epoch);
+    if (run) {
+      selectTrain(run, false);
+      if (saved?.train === run.train.id && saved.epoch === run.epoch) {
+        run.delay = saved.delay; holdTerminal = Boolean(saved.holdTerminal);
+        performanceRun.manualSince = saved.manualSince;
+        performanceRun.lastMovingSpeed = saved.lastMovingSpeed;
+        if (Number.isFinite(saved.motion?.at)) performanceRun.motion = saved.motion;
+        setView(saved.view, false);
+      }
+    }
+    window.addEventListener('pagehide', savePerformanceRun);
+    void phone.open();
   } else if (!replica && (route === 'home' || (isCustom && !plan) || (!isCustom && !isVideo && !selected))) await menu.open(isCustom ? 'custom' : 'live', selection.trainId ? selection : undefined);
   if (import.meta.env.DEV && exhibit) {
     const body = document.body.classList;
-    if (!replica) exhibit.track(() => ({
+    if (isPerformance && !replica) exhibit.track(() => ({
+      mode: 'performance', train: selected?.train.id, epoch: selected?.epoch, delay: selected?.delay, direction: performanceDirection,
+      start: selected?.start, holdTerminal, landed: performanceRun?.operatorCue?.t, view, seekRevision, motion: performanceRun?.motion, labelIdle: body.contains('label-idle'),
+    }));
+    else if (isPerformance) exhibit.follow((state, previous) => {
+      performanceDirection = state.direction ?? '';
+      if (selected?.train.id !== state.train || selected?.epoch !== state.epoch) {
+        if (state.train) fleet.at(state.epoch);
+        selectTrain(fleet.runs.find(run => run.train.id === state.train && run.epoch === state.epoch), false);
+      }
+      if (selected) selected.delay = state.delay;
+      holdTerminal = state.holdTerminal;
+      if (!previous || state.seekRevision !== previous.seekRevision) resetPosition();
+      if (performanceRun) performanceRun.motion = state.motion;
+      if (view !== state.view) setView(state.view, false);
+      body.toggle('label-idle', state.labelIdle);
+    });
+    else if (!replica) exhibit.track(() => ({
       mode: route === 'home' ? 'top' : route, train: selection.trainId, day: selection.day,
       from: plan?.stops[timeline.range.first].station, to: plan?.stops[timeline.range.last].station,
       time, playing, seekRevision, view, menu: menu.getExhibitDraft(), menuHasTrain,

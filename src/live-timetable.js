@@ -42,15 +42,17 @@ class TrainRun {
 
   activeAt(now) {
     const time = this.secondsAt(now);
-    return time >= this.start && time <= this.end + this.delay;
+    return time >= this.start + Math.min(0, this.delay) && time <= this.end + this.delay;
   }
 
   clearFixes() { this.candidate = null; }
 
   snapshot(seconds) {
-    const time = seconds - this.delay;
-    const { s, speed } = positionAlong(this, time);
-    const { upcoming, tunnel } = scheduledEventsAt(this, time, s);
+    return this.snapshotAt(seconds - this.delay);
+  }
+
+  snapshotAt(time, { s, speed } = positionAlong(this, time), stoppedStationS) {
+    const { upcoming, tunnel } = scheduledEventsAt(this, time, s, stoppedStationS);
     // Only one end of each tunnel is a cue at any given position.
     const cues = upcoming.filter(event => event.type === 'station' ||
       event.target === (event.featureId === tunnel?.id ? 'exit' : 'entrance'));
@@ -58,14 +60,14 @@ class TrainRun {
       position: { s, speedKmh: speed, inTunnel: Boolean(tunnel), tunnelId: tunnel?.id } };
   }
 
-  protectedAt(seconds) {
+  protectedAt(seconds, { protectTunnel = true } = {}) {
     const { position, upcoming } = this.snapshot(seconds);
     const event = upcoming.find(event => event.type === 'tunnel');
-    return position.inTunnel || (event?.etaSeconds > 0 && event.etaSeconds <= 10);
+    return (protectTunnel && position.inTunnel) || (event?.etaSeconds > 0 && event.etaSeconds <= 10);
   }
 
-  observe(fix, seconds) {
-    if (this.protectedAt(seconds) || this.tunnels.some(t => fix.s >= t.start && fix.s <= t.end)) {
+  observe(fix, seconds, { recover = false, allowEarly = false } = {}) {
+    if (this.protectedAt(seconds, { protectTunnel: !recover }) || this.tunnels.some(t => fix.s >= t.start && fix.s <= t.end)) {
       this.clearFixes();
       return false;
     }
@@ -74,7 +76,8 @@ class TrainRun {
     // During a scheduled dwell the same coordinate represents a time interval.
     const stop = this.stops.find(stop => Math.abs(stop.s - fix.s) <= Math.max(10, fix.accuracy));
     if (stop) planned = Math.max(stop.arrivalSeconds, Math.min(seconds - this.delay, stop.departureSeconds ?? stop.arrivalSeconds));
-    const delay = Math.max(0, Math.round(seconds - planned));
+    const minimumDelay = allowEarly ? -Infinity : 0;
+    const delay = Math.max(minimumDelay, Math.round(seconds - planned));
     const previous = this.candidate;
     if (!previous || fix.timestamp - previous.timestamp > 15000 || Math.abs(previous.delay - delay) > 10) {
       this.candidate = { delay, timestamp: fix.timestamp };
@@ -83,9 +86,9 @@ class TrainRun {
     if (fix.timestamp - previous.timestamp < 2000) return false;
     // Several metres of GPS jitter must not move the display on every fix.
     const cue = this.snapshot(seconds).upcoming[0]?.id;
-    if (cue === this.lastAdjustedCue) return false;
-    const confirmed = Math.min(delay, Math.max(0, Math.floor(seconds - this.lastCountdownTime) - 1));
-    if (Math.abs(this.delay - confirmed) < 5) return false;
+    if (!recover && cue === this.lastAdjustedCue) return false;
+    const confirmed = recover ? delay : Math.min(delay, Math.max(minimumDelay, Math.floor(seconds - this.lastCountdownTime) - 1));
+    if (!recover && Math.abs(this.delay - confirmed) < 5) return false;
     this.delay = confirmed;
     this.lastAdjustedCue = this.snapshot(seconds).upcoming[0]?.id;
     this.clearFixes();

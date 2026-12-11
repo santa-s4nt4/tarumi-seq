@@ -18,6 +18,9 @@
 #line-map svg { display: block; width: 100%; height: 100%; }
 #line-map .line-track { stroke: #234732; stroke-width: 3; }
 #line-map .line-river { stroke: #549cc3; stroke-width: 2; }
+#line-map .line-bridge { stroke: #6e3f22; stroke-width: 4; }
+#line-map .line-tunnel { stroke: var(--text); stroke-width: 4; stroke-dasharray: 3 4; }
+#line-map[data-overview=true] :is(.line-bridge, .line-tunnel) { display: none; }
 #line-map circle { fill: white; stroke: #234732; stroke-width: 2; }
 #line-map text { font: 14px var(--font); fill: var(--text); stroke: var(--map-ground); stroke-width: 4px; paint-order: stroke; }
 .line-train { position: absolute; z-index: 1; min-height: 34px; padding: 6px 10px; white-space: nowrap; }

@@ -16,42 +16,54 @@ export class LivePrediction {
   }
   reset() { this.fix = null; this.measurement = null; this.speedAnchor = null; this.status = 'waiting'; }
   setDirection(direction) { this.direction = direction === 'back' ? 'back' : 'front'; this.sign = this.direction === 'front' ? 1 : -1; this.reset(); }
-  accept(position, now = Date.now(), { ignoreTunnels = false } = {}) {
+  accept(position, now = Date.now(), { ignoreTunnels = false, maxAccuracy = LIVE_MAX_ACCURACY, maxRouteOffset = LIVE_MAX_ROUTE_OFFSET,
+    reacquireAfterSeconds = Infinity, speedWindowSeconds = 15, maxAgeMs = LIVE_FRESH_MS, stationJitterMeters = 0, heldStationS } = {}) {
     const c = position?.coords, timestamp = position?.timestamp;
     if (!c || !Number.isFinite(c.latitude) || Math.abs(c.latitude) > 90 || !Number.isFinite(c.longitude) || Math.abs(c.longitude) > 180 || !Number.isFinite(timestamp)) {
       this.status = 'invalid'; return false;
     }
-    if (now - timestamp > LIVE_FRESH_MS || timestamp - now > 5000) { this.status = 'stale'; return false; }
+    if (now - timestamp > maxAgeMs || timestamp - now > 5000) { this.status = 'stale'; return false; }
     if (this.fix && timestamp <= this.fix.timestamp) return false;
     this.measurement = { accuracy: c.accuracy, timestamp };
-    if (!Number.isFinite(c.accuracy) || c.accuracy < 0 || c.accuracy > LIVE_MAX_ACCURACY) { this.status = 'accuracy'; return false; }
-    const projected = this.profile.project(c.longitude, c.latitude, this.fix?.s);
+    if (!Number.isFinite(c.accuracy) || c.accuracy < 0 || c.accuracy > maxAccuracy) { this.status = 'accuracy'; return false; }
+    const seconds = this.fix ? (timestamp - this.fix.timestamp) / 1000 : 0;
+    const previous = seconds > reacquireAfterSeconds ? null : this.fix;
+    const previousS = previous && (heldStationS ?? previous.s);
+    const projected = this.profile.project(c.longitude, c.latitude, previousS);
     this.measurement.offsetMeters = projected.offsetMeters;
-    if (projected.offsetMeters > LIVE_MAX_ROUTE_OFFSET) { this.status = 'off-route'; return false; }
+    if (projected.offsetMeters > maxRouteOffset) { this.status = 'off-route'; return false; }
     if (ignoreTunnels && this.tunnels.some(tunnel => projected.s >= tunnel.start && projected.s <= tunnel.end)) {
       this.status = 'tunnel'; return false;
     }
-    const previous = this.fix, seconds = previous ? (timestamp - previous.timestamp) / 1000 : null;
-    const delta = previous ? projected.s - previous.s : 0;
-    if (previous && seconds > 0 && Math.abs(delta) > 55 * seconds + previous.accuracy + c.accuracy + 30) { this.status = 'jump'; return false; }
-    if (previous && this.sign * delta < -Math.max(30, previous.accuracy + c.accuracy)) { this.status = 'direction'; return false; }
+    const delta = previous ? projected.s - previousS : 0;
+    const jump = previous && Math.abs(delta) > 55 * seconds + previous.accuracy + c.accuracy + 30;
+    const backwards = previous && this.sign * delta < -Math.max(30, previous.accuracy + c.accuracy);
+    if (jump || backwards) {
+      // Fixes on opposite ends of the same platform can arrive a few
+      // hundred milliseconds apart while the train is standing still.
+      const platformScatter = stationJitterMeters > 0 && (c.speed == null || c.speed <= 1.2) && this.stations.some(stop =>
+        Math.abs(stop.s - (previous.measuredS ?? previous.s)) <= stationJitterMeters && Math.abs(stop.s - projected.s) <= stationJitterMeters);
+      if (!platformScatter) { this.status = jump ? 'jump' : 'direction'; return false; }
+    }
     let speed = Number.isFinite(c.speed) && c.speed >= 0 && c.speed <= 55 ? c.speed : null;
     let speedSource = speed === null ? null : 'device';
     const anchor = this.speedAnchor;
     const span = anchor ? (timestamp - anchor.timestamp) / 1000 : 0;
-    if (speed === null && anchor && span > 0 && span <= 15) {
+    if (speed === null && anchor && span > 0 && span <= speedWindowSeconds) {
       if (span >= 2) {
         const movement = this.sign * (projected.s - anchor.s);
         const noise = Math.max(3, (anchor.accuracy + c.accuracy) / 4);
-        speed = movement <= noise ? 0 : Math.min(55, movement / span);
+        if (previous || (movement >= -noise && movement <= 55 * span + noise)) {
+          speed = movement <= noise ? 0 : Math.min(55, movement / span);
+        }
       } else speed = previous?.speed ?? null;
       speedSource = speed === null ? null : 'position-difference';
     }
     if (!anchor || speedSource === 'device' || span >= 4) this.speedAnchor = { s: projected.s, accuracy: c.accuracy, timestamp };
     // Reject small backwards GPS jitter while preserving a genuine direction
     // change as an explicit user choice.
-    const s = previous ? this.sign > 0 ? Math.max(previous.s, projected.s) : Math.min(previous.s, projected.s) : projected.s;
-    this.fix = { ...projected, s, speed, speedSource, accuracy: c.accuracy, timestamp };
+    const s = previous ? this.sign > 0 ? Math.max(previousS, projected.s) : Math.min(previousS, projected.s) : projected.s;
+    this.fix = { ...projected, measuredS: projected.s, s, speed, speedSource, accuracy: c.accuracy, timestamp };
     this.status = 'tracking';
     return true;
   }

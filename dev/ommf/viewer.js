@@ -1,3 +1,4 @@
+const performanceView = location.pathname.replace(/\/$/, '') === '/performance/view';
 const video = document.getElementById('screen');
 const status = document.getElementById('status');
 const play = document.getElementById('play');
@@ -50,7 +51,7 @@ function showState(update) {
       replica.title = '樽見OTO鉄道の展示画面';
       replica.setAttribute('inert', '');
       replica.tabIndex = -1;
-      replica.src = '/';
+      replica.src = performanceView ? '/performance/' : '/';
       document.body.append(replica);
     }
     replica.hidden = false;
@@ -184,7 +185,7 @@ function startStream(peer, mime) {
 
 function connect() {
   if (document.hidden || socket) return;
-  const peer = new WebSocket('ws://' + location.host + '/ommf/subscribe');
+  const peer = new WebSocket('ws://' + location.host + (performanceView ? '/performance/subscribe' : '/ommf/subscribe'));
   peer.binaryType = 'arraybuffer';
   socket = peer;
   serverEpochOffset = undefined;
@@ -203,7 +204,7 @@ function connect() {
   peer.onmessage = ({ data }) => {
     if (peer !== socket || peer.readyState !== WebSocket.OPEN) return;
     if (data === 'waiting') {
-      waitForExhibit('PCで展示が始まるのを待っています。');
+      waitForExhibit(performanceView ? 'Macの運転画面を待っています。' : 'PCで展示が始まるのを待っています。');
     } else if (typeof data === 'string') {
       const update = JSON.parse(data);
       if (update.type === 'pong' && ping && update.t === ping.t && Number.isFinite(update.now)) {

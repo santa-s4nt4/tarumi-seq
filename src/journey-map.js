@@ -18,12 +18,25 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
   const first = stations.find(station => station.order === 9), last = stations.find(station => station.order === 19);
   const section = profile.section(first.s, last.s);
   let map, ready = false, overview = true, latest, dark = false, previousTime, marker, lastS, lastTheme;
-  let lastProgress, lastStations = -Infinity, mapHeight = 1, visibleHeight = 1, lastDirection;
+  let paintedS, lastPaintAt = -Infinity, lastStations = -Infinity, mapHeight = 1, visibleHeight = 1, lastDirection;
   const heights = new WeakMap();
   const labelSizes = new Map();
   document.fonts.ready.then(() => labelSizes.clear());
   const stationMarkers = [], tunnelMarkers = [], trainMarkers = new Map();
-  let fleet = [], gpsMarker, layoutKey, returning;
+  let fleet = [], layoutKey, returning;
+  let networkFailed = !navigator.onLine, receivedTile = false, nextTerrainCheck = 0;
+  function drawLineMap() {
+    const focus = !overview && latest ? { ...latest.position, run: fleet[0]?.run } : null;
+    line.update(fleet, focus, camera.mode);
+  }
+  function useLineMap() {
+    networkFailed = true;
+    receivedTile = false;
+    if (fallback.hidden) {
+      fallback.hidden = false;
+      drawLineMap();
+    }
+  }
   function fit(duration = 0) {
     if (!ready) return;
     map.stop();
@@ -78,6 +91,12 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
     requestAnimationFrame(animate);
     const elapsed = previousTime ? Math.min(80, now - previousTime) : 16; previousTime = now;
     if (!ready || overview || !latest || document.hidden) return;
+    if (!fallback.hidden) {
+      // Give the terrain map an occasional new viewport to fetch on a LAN
+      // that stays connected while its internet uplink is down.
+      if (!navigator.onLine || now < nextTerrainCheck) return;
+      nextTerrainCheck = now + 2000;
+    }
     const p = latest.position;
     if (lastS !== undefined && Math.abs(p.s - lastS) > 200) camera.reset();
     const moved = p.s !== lastS;
@@ -133,6 +152,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
         element.querySelector('.tunnel-marker-label').hidden = !entrance;
       }
       lastDirection = latest.direction;
+      paintedS = undefined;
     }
     if (now - lastStations >= 250) {
       for (const station of stationMarkers) {
@@ -147,12 +167,13 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
       }
       lastStations = now;
     }
-    if (moved || lastProgress === undefined) {
+    if (p.s !== paintedS && (paintedS === undefined || now - lastPaintAt >= 64)) {
       const progress = progressAt(p.s);
       // Trim the untravelled portion of the shared, immutable line source.
       // https://docs.mapbox.com/style-spec/reference/layers/#line-trim-offset
       map.setPaintProperty('travelled', 'line-trim-offset', latest.direction === 'front' ? [progress, 1] : [0, progress]);
-      lastProgress = progress;
+      paintedS = p.s;
+      lastPaintAt = now;
     }
     lastS = p.s;
   }
@@ -189,11 +210,12 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
   try {
     const accessToken = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN;
     if (!accessToken) throw new Error('地図のアクセストークンが未設定です');
+    const style = 'mapbox://styles/mapbox/standard';
+    const config = { basemap: { theme: 'monochrome', show3dObjects: false, showPlaceLabels: false, showPointOfInterestLabels: false, showTransitLabels: false, showRoadLabels: false } };
     map = new mapboxgl.Map({ container: 'map', accessToken, center: [136.64, 35.5], zoom: 10, projection: 'mercator', interactive: false, maxPitch: 80,
-      style: 'mapbox://styles/mapbox/standard', attributionControl: { compact: true, customAttribution: '路線・駅・河川 © OpenStreetMap contributors · 駅周辺標高: 国土地理院の標高データを加工' },
-      config: { basemap: { theme: 'monochrome', show3dObjects: false, showPlaceLabels: false, showPointOfInterestLabels: false, showTransitLabels: false, showRoadLabels: false } } });
+      style, config, attributionControl: { compact: true, customAttribution: '路線・駅・河川 © OpenStreetMap contributors · 駅周辺標高: 国土地理院の標高データを加工' } });
     map.on('load', () => {
-      ready = true; fallback.hidden = true; mapHeight = map.getCanvas().clientHeight;
+      ready = true; fallback.hidden = navigator.onLine && !networkFailed; mapHeight = map.getCanvas().clientHeight;
       map.addSource('dem', { type: 'raster-dem', url: 'mapbox://mapbox.mapbox-terrain-dem-v1', tileSize: 512, maxzoom: 14 });
       // Use metres consistently for terrain, rail/bridge lines and the camera.
       map.setTerrain({ source: 'dem', exaggeration: 1 });
@@ -253,7 +275,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
       // and keep Marker for its terrain occlusion and opacity.
       map.addLayer({ id: 'tunnel-label-anchors', type: 'custom', renderingMode: '3d', slot: 'top',
         render(_gl, matrix) {
-          if (overview) return;
+          if (overview || !fallback.hidden) return;
           const width = mapElement.clientWidth, height = mapElement.clientHeight;
           for (const { marker, world: { x, y, z } } of tunnelMarkers) {
             const element = marker.getElement();
@@ -271,10 +293,32 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
     // DEM detail changes during rendering, independently of the train clock.
     // Keep each visible portal at the same sea-level height as its tunnel line.
     map.on('render', () => {
-      if (!ready || overview) return;
+      if (!ready || overview || !fallback.hidden) return;
       for (const portal of tunnelMarkers) if (!portal.marker.getElement().hidden) altitude(portal.marker, portal.s);
     });
-    map.on('error', () => { if (!ready) { fallback.hidden = false; onError(); } });
+    map.on('error', ({ error, tile }) => {
+      if (!ready || !navigator.onLine || tile || error?.status === 0 || error?.status >= 500 ||
+          /network|fetch|load failed|connection|internet/i.test(error?.message)) {
+        useLineMap();
+        onError();
+      }
+    });
+    window.addEventListener('offline', useLineMap);
+    window.addEventListener('online', () => {
+      if (!ready) map.setStyle(style, { config, diff: false });
+      else map.triggerRepaint();
+    });
+    map.on('sourcedata', ({ source, sourceDataType, tile }) => {
+      if (networkFailed && navigator.onLine && source && source.type !== 'geojson' && sourceDataType !== 'error' && tile?.state === 'loaded') receivedTile = true;
+    });
+    map.on('idle', () => {
+      if (!ready || !networkFailed || !receivedTile || !navigator.onLine || !map.areTilesLoaded()) return;
+      networkFailed = false;
+      fallback.hidden = true;
+      camera.reset();
+      lastS = paintedS = undefined;
+      showFleet();
+    });
     new ResizeObserver(([entry]) => {
       labelSizes.clear(); mapHeight = entry.contentRect.height; map.resize();
       if (ready && overview) { sizeOverview(); if (!map.isMoving()) fit(); }
@@ -283,19 +327,12 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
   } catch { fallback.hidden = false; onError(); }
   requestAnimationFrame(animate);
   return {
+    get usingLineMap() { return !fallback.hidden; },
     setPrediction(prediction) { latest = prediction; },
-    update(prediction, trains = [], point = null) {
+    update(prediction, trains = []) {
       latest = prediction; fleet = trains;
-      const focus = prediction ? { ...prediction.position, run: trains[0]?.run } : null;
-      if (!ready) line.update(trains, overview ? null : focus, camera.mode, point);
-      if (ready) {
-        showFleet();
-        if (point) {
-          if (!gpsMarker) { const el = document.createElement('div'); el.className = 'gps-marker'; el.setAttribute('aria-label', 'GPS測位位置');
-            gpsMarker = new mapboxgl.Marker({ element: el }).setLngLat([point.longitude, point.latitude]).addTo(map); }
-          else gpsMarker.setLngLat([point.longitude, point.latitude]);
-        } else { gpsMarker?.remove(); gpsMarker = null; }
-      }
+      if (!fallback.hidden) drawLineMap();
+      else showFleet();
     },
     setOverview(value, duration = 0) {
       if (!value && !overview) return;
@@ -303,11 +340,11 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
       if (overview === value && (!value || layoutKey === nextLayout)) return;
       const changed = overview !== value; overview = value; layoutKey = nextLayout; lastS = undefined; lastStations = -Infinity;
       line.setOverview(value, duration); mapElement.dataset.overview = String(value);
-      if (!ready) line.update(fleet, !value && latest ? {...latest.position,run:fleet[0]?.run} : null, camera.mode, null);
+      if (!fallback.hidden) drawLineMap();
       if (ready) {
         map.stop(); map.resize(); mapHeight = map.getCanvas().clientHeight;
         if (value) marker.getElement().hidden = true;
-        if (value) { returning = null; fit(duration); lastProgress = undefined; }
+        if (value) { returning = null; fit(duration); paintedS = undefined; }
         else if (changed) {
           const free = map.getFreeCameraOptions(), pitch = map.getPitch(), bearing = map.getBearing();
           const elevation = terrainHeight(map.getCenter().lng, map.getCenter().lat) ?? 0;
@@ -324,7 +361,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
       }
     },
     setMode(mode) { camera.setMode(mode); },
-    reset() { camera.reset(); lastS = undefined; lastStations = -Infinity; },
+    reset() { camera.reset(); lastS = paintedS = undefined; lastStations = -Infinity; },
     setDark(value) { dark = value; if (lastTheme === value) return; lastTheme = value; if (ready) { if (overview || returning) theme(); else fadeMapTheme(map, theme, { stationaryOnly: true }); } },
   };
 }

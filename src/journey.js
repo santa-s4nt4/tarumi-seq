@@ -30,11 +30,11 @@ export function activeServices(timetable, now) {
     return seconds >= plan.start && seconds <= plan.end;
   });
 }
-export function nearestRun(runs, profile, position, now) {
-  if (!position || !Number.isFinite(position.coords?.accuracy) || position.coords.accuracy > 50 ||
+export function nearestRun(runs, profile, position, now, { maxAccuracy = 50, maxRouteOffset = 100 } = {}) {
+  if (!position || !Number.isFinite(position.coords?.accuracy) || position.coords.accuracy > maxAccuracy ||
       now - position.timestamp > 15000 || position.timestamp - now > 5000) return null;
   const point = profile.project(position.coords.longitude, position.coords.latitude);
-  if (point.offsetMeters > 100) return null;
+  if (point.offsetMeters > maxRouteOffset) return null;
   const choices = runs.map(run => ({ run, difference: Math.abs(positionAlong(run, run.secondsAt(now) - run.delay).s - point.s) }))
     .sort((a, b) => a.difference - b.difference);
   // Crossings can put two trains together. Wait for an unambiguous fix instead

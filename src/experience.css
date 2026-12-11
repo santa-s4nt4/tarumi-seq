@@ -28,6 +28,7 @@
 .journey-instruments p { margin:0 0 20px; display:flex; align-items:baseline; gap:7px; }
 .journey-instruments strong { font-size:70px; line-height:1; }
 .journey-instruments p span { font-size:14px; }
+#journey-position-source { font:12px var(--fallback); }
 #journey-clock { display:block; font:48px/1 var(--font); font-variant-numeric:tabular-nums; letter-spacing:-.04em; }
 .journey-legend { position:absolute; bottom:calc(28px + var(--timeline-height,0px)); right:24px; display:flex; gap:10px; font-size:10px; padding:6px 8px; background:var(--surface); z-index:2; }
 .journey-legend span { display:flex; align-items:center; gap:4px; }
@@ -39,7 +40,6 @@
 .experience .line-train { background:var(--green); color:#000; border:1px solid #000; }
 .experience #line-map .line-track { stroke:var(--green); }.experience #line-map .line-river { stroke:#0a84ff; }
 
-.experience .gps-marker { position:absolute; width:12px; height:12px; border:2px solid white; border-radius:50%; background:#0a84ff; }
 .experience.countdown-mode :is(.cue-overlay,.journey-instruments,.journey-legend) { visibility:hidden; }
 .experience .countdown-focus { padding-top:82px; padding-bottom:calc(64px + var(--timeline-height,0px)); }
 @media(min-width:601px) and (min-height:501px) { .experience .countdown-clock { width:min(88cqw,calc(100cqh - 90px)); } }
@@ -98,11 +98,9 @@
 #custom-timeline .play-button { width:var(--transport-control-size); }
 #custom-timeline .transport svg { display:block; }
 @media(max-width:760px) { #custom-timeline .transport { --transport-control-size:37px; } }
-.performance-controls { position:absolute; bottom:24px; left:270px; right:240px; z-index:3; padding:8px 10px; font-size:12px; background:var(--surface); }
-.performance-controls select { max-width:250px; margin:0 8px; font-size:12px; background:var(--surface); color:var(--text); }
-.performance-dialog { text-align:center; }.performance-dialog h2 { font-size:26px; margin:0 0 16px; }.performance-dialog p { font-size:14px; line-height:1.7; }.performance-dialog img { display:block; width:240px; max-width:100%; margin:20px auto; image-rendering:pixelated; }.performance-dialog a { color:var(--text); }.performance-dialog button { padding:10px 14px; background:var(--green); color:#000; margin:4px; }.performance-dialog input { width:100%; font:12px system-ui,sans-serif; padding:8px; margin:8px 0; }.performance-dialog details { text-align:left; margin:20px 0 0; font-size:13px; }
-@media(max-width:900px) { .experience .cue-overlay { width:270px; }.experience .cue-primary { padding:16px; }.experience .cue-primary strong { font-size:80px; }.experience .cue-primary h2 { font-size:24px; }.performance-controls { left:210px; right:20px; bottom:65px; } }
-@media(max-width:600px) { .experience { --que-gutter:12px; }.experience #journey-menu { min-height:56px; padding-top:12px; font-size:13px; }.journey-views { padding:2px; }.journey-views button { padding:8px; font-size:13px; }.experience .cue-overlay { width:200px; right:12px; top:66px; max-height:calc(100% - 170px); }.experience .cue-primary { padding:12px; }.experience .cue-card { padding:10px; }.experience .cue-primary h2 { font-size:20px; margin-bottom:8px; }.experience .cue-card h2 { font-size:14px; }.experience .cue-primary strong { font-size:64px; }.experience .cue-card:not(.cue-primary) strong { font-size:32px; }.experience .cue-unit { font-size:12px; }.experience .cue-kind-icon svg { width:18px; height:18px; }.experience .cue-primary .cue-kind-icon svg { width:40px; height:40px; }.experience .journey-cue-note { font-size:10px; margin-top:8px; }.journey-instruments { left:12px; }.journey-instruments strong { font-size:52px; }#journey-clock { font-size:32px; }.journey-instruments p { margin-bottom:16px; }.journey-legend { right:12px; gap:6px; padding:4px; font-size:8px; }.journey-legend i { width:10px; }.mode-menu,.performance-dialog { padding:38px 24px 24px; }.mode-tabs { margin-bottom:24px; }.mode-tabs button { font-size:23px; }#menu-clock { font-size:60px; }.live-directions button { font-size:22px; }#mode-custom fieldset { font-size:23px; }#custom-service { font-size:16px; }#custom-timeline { padding:4px 14px 5px; }.performance-controls { left:12px; right:12px; bottom:135px; }.performance-controls span { display:block; margin-top:5px; }.experience .countdown-focus { padding-top:70px; } }
+.performance-dialog { text-align:center; }.performance-dialog h2 { font-size:26px; margin:0 0 16px; }.performance-dialog p { font-size:14px; line-height:1.7; }.performance-dialog img { display:block; width:240px; max-width:100%; margin:20px auto; image-rendering:pixelated; }.performance-dialog a { color:var(--text); }.performance-dialog > button,.performance-dialog .copy-view { padding:10px 14px; background:var(--green); color:#000; margin:4px; }.performance-dialog input { width:100%; font:12px system-ui,sans-serif; padding:8px; margin:8px 0; }.performance-dialog details { text-align:left; margin:20px 0 0; font-size:13px; }
+@media(max-width:900px) { .experience .cue-overlay { width:270px; }.experience .cue-primary { padding:16px; }.experience .cue-primary strong { font-size:80px; }.experience .cue-primary h2 { font-size:24px; } }
+@media(max-width:600px) { .experience { --que-gutter:12px; }.experience #journey-menu { min-height:56px; padding-top:12px; font-size:13px; }.journey-views { padding:2px; }.journey-views button { padding:8px; font-size:13px; }.experience .cue-overlay { width:200px; right:12px; top:66px; max-height:calc(100% - 170px); }.experience .cue-primary { padding:12px; }.experience .cue-card { padding:10px; }.experience .cue-primary h2 { font-size:20px; margin-bottom:8px; }.experience .cue-card h2 { font-size:14px; }.experience .cue-primary strong { font-size:64px; }.experience .cue-card:not(.cue-primary) strong { font-size:32px; }.experience .cue-unit { font-size:12px; }.experience .cue-kind-icon svg { width:18px; height:18px; }.experience .cue-primary .cue-kind-icon svg { width:40px; height:40px; }.experience .journey-cue-note { font-size:10px; margin-top:8px; }.journey-instruments { left:12px; }.journey-instruments strong { font-size:52px; }#journey-clock { font-size:32px; }.journey-instruments p { margin-bottom:16px; }.journey-legend { right:12px; gap:6px; padding:4px; font-size:8px; }.journey-legend i { width:10px; }.mode-menu,.performance-dialog { padding:38px 24px 24px; }.mode-tabs { margin-bottom:24px; }.mode-tabs button { font-size:23px; }#menu-clock { font-size:60px; }.live-directions button { font-size:22px; }#mode-custom fieldset { font-size:23px; }#custom-service { font-size:16px; }#custom-timeline { padding:4px 14px 5px; }.experience .countdown-focus { padding-top:70px; } }
 @media(max-height:650px) and (min-width:601px) { .experience .cue-overlay { width:260px; top:67px; }.experience .cue-card { padding:10px; }.experience .cue-primary strong { font-size:72px; }.experience .cue-primary h2 { font-size:22px; }.journey-instruments strong { font-size:52px; } }
 @media(min-width:761px) { .experience .cue-overlay { top:24px; } }
 /* The fallback track and its train must move together after seeking. */
@@ -132,7 +130,7 @@
 
 /* The follow camera targets the train itself. Once it arrives, keep the dot on
    that pixel instead of applying Mapbox's separately rounded marker transform. */
-.custom-experience .current-marker.tracking-center { top:50%; left:50%; transform:translate(-50%,-50%) !important; }
+:is(.custom-experience,.performance-experience) .current-marker.tracking-center { top:50%; left:50%; transform:translate(-50%,-50%) !important; }
 /* LIVE and CUSTOM share one cue list: the next cue large, the rest as rows. */
 .experience #cue-list { grid-template-columns:minmax(0,1fr); }
 .experience .cue-card:not(.cue-primary) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:6px; }

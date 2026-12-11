@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { isLoopbackRequest, phoneAddress } from './phone-network.mjs';
 import { createShowTransport } from './ommf-show-transport.mjs';
+import { performanceRelay } from './performance-relay.mjs';
 import { readMp4Duration } from './ommf-mp4-duration.mjs';
 import { buildShowTimeline } from '../dev/ommf/show-timeline.js';
 
@@ -66,9 +67,9 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
     configureServer({ config, httpServer, middlewares }) {
       if (!httpServer || config.server.https) return;
       const { root } = config;
-      const relay = new WebSocketServer({ noServer: true, maxPayload: 2048 });
+      const relay = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
       const peers = new Map();
-      let program, transport, loading, closing = false;
+      let program, transport, performanceConnect, loading, closing = false;
 
       function snapshot(state = transport.state()) {
         const connections = { front: 0, side: 0, map: 0 };
@@ -91,6 +92,7 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
           if (closing) throw new Error('展示サーバーを終了しています。');
           program = data;
           transport = createTransport({ timeline: data.timeline, onState: broadcast });
+          performanceConnect = performanceRelay(transport);
         }).catch(error => { loading = undefined; throw error; });
         return loading;
       }
@@ -98,7 +100,7 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
       middlewares.use(async (request, response, next) => {
         const path = request.url.split('?')[0].replace(/\/$/, '');
         const role = Object.keys(media).find(key => media[key] === path);
-        if (!views.has(path) && path !== '/ommf' && path !== '/ommf-show/data' && !role) return next();
+        if (!views.has(path) && path !== '/ommf' && path !== '/performance/view' && path !== '/ommf-show/data' && !role) return next();
         if (!['GET', 'HEAD'].includes(request.method)) { response.writeHead(405, { Allow: 'GET, HEAD' }).end(); return; }
         try {
           if (role) { await sendMovie(request, response, join(root, 'mov', filenames[role])); return; }
@@ -115,7 +117,7 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
             response.end(JSON.stringify({ ...program, lanOrigin, media, mediaAvailable: mediaAvailable(root) }));
             return;
           }
-          const html = path === '/ommf' ? 'show-settings.html' : 'show-display.html';
+          const html = path === '/performance/view' ? 'viewer.html' : path === '/ommf' ? 'show-settings.html' : 'show-display.html';
           const page = await readFile(join(root, 'dev/ommf', html));
           response.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8' }).end(page);
         } catch (error) { next(error); }
@@ -148,13 +150,15 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
       }
 
       function upgrade(request, socket, head) {
-        if (request.url !== '/ommf-show/ws') return;
-        if (request.headers.origin !== 'http://' + request.headers.host) {
+        const publishing = request.url === '/performance/publish';
+        const performanceSocket = publishing || request.url === '/performance/subscribe';
+        if (!performanceSocket && request.url !== '/ommf-show/ws') return;
+        if ((publishing && !isLoopbackRequest(request)) || request.headers.origin !== 'http://' + request.headers.host) {
           socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
         }
         prepare().then(() => {
           if (!socket.destroyed && !closing) {
-            relay.handleUpgrade(request, socket, head, peer => connect(peer, isLoopbackRequest(request)));
+            relay.handleUpgrade(request, socket, head, peer => performanceSocket ? performanceConnect(peer, publishing) : connect(peer, isLoopbackRequest(request)));
           }
         }).catch(error => {
           config.logger.error('[OMMF] ' + error.message);
@@ -166,7 +170,7 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
         closing = true;
         httpServer.off('upgrade', upgrade);
         transport?.close();
-        for (const peer of peers.keys()) peer.terminate();
+        for (const peer of relay.clients) peer.terminate();
         relay.close();
       });
     },
