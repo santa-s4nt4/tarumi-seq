@@ -12,7 +12,7 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
   dialog.id = 'performance-qr';
   dialog.setAttribute('aria-labelledby', 'phone-heading');
   dialog.innerHTML = `<h2 id="phone-heading">スマホと連携</h2>
-    <p>同じWi-FiのiPhoneでQRコードを読み取り、GPS送信を開始してください。</p>
+    <p>MacをテザリングにつないでいるiPhoneでQRコードを読み取り、GPS送信を開始してください。</p>
     <fieldset class="performance-direction" id="performance-direction"><legend>進行方向</legend>
       <div class="direction-tabs">
         <button type="button" value="front">往路<span>樽見方面</span></button>
@@ -28,7 +28,7 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
       <a class="sender-link" hidden target="_blank" rel="noopener">スマホ送信画面を開く</a>
       <p>初回は証明書をiPhoneに転送し、インストール後に「設定 → 一般 → 情報 → 証明書信頼設定」で有効にしてください。<br>
         <a href="/performance/phone-ca.crt" download>iPhone用の証明書をダウンロード</a></p>
-      <p>iPadの閲覧リンク</p><input readonly aria-label="iPad閲覧リンク"><button class="copy-view">閲覧リンクをコピー</button>
+      <p>iPadの閲覧リンク（有線LAN）</p><input readonly aria-label="iPad閲覧リンク" placeholder="有線LANの接続待ち"><button class="copy-view" disabled>閲覧リンクをコピー</button>
     </details>`;
   document.body.append(dialog);
   dialog.addEventListener('cancel', event => event.preventDefault());
@@ -43,17 +43,42 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
   }
   markDirection();
   let link, timer, staleTimer, controller, generation = 0, opening = false, openedAt = 0, lastTimestamp = 0, lastReceipt = 0, lastResult;
+  let pendingFeedback, feedbackTimer, reporting = false;
+  function report(decision, timestamp) {
+    pendingFeedback = { decision, timestamp, processedAt: Date.now() };
+    if (!reporting && !feedbackTimer) void sendFeedback();
+  }
+  async function sendFeedback() {
+    feedbackTimer = null;
+    if (!pendingFeedback || !link || reporting) return;
+    const version = generation, body = pendingFeedback;
+    pendingFeedback = null;
+    reporting = true;
+    let delay = 250;
+    try {
+      await liveRequest(linksPath + '/' + link.id + '/status', { method: 'POST', token: link.reader, body, signal: AbortSignal.timeout(2500) });
+    } catch (error) {
+      if (version === generation && (!error.status || error.status >= 500)) {
+        pendingFeedback ??= body;
+        delay = 1000;
+      }
+    } finally {
+      reporting = false;
+      if (version === generation || pendingFeedback) feedbackTimer = setTimeout(sendFeedback, delay);
+    }
+  }
   function status(message, notice = '') {
     const node = $('.performance-link-status');
     if (node.textContent !== message) node.textContent = message;
     onState(message, notice);
   }
-  function setViewerLink(hostname) {
-    const shared = new URL('/performance/view/', location.origin);
-    shared.hostname = hostname;
-    $('input').value = shared.href;
+  async function refreshViewerLink() {
+    let origin;
+    try { ({ viewerOrigin: origin } = await liveRequest('/performance/view-origin', { signal: AbortSignal.timeout(3000) })); }
+    catch { /* The operator can still pair the iPhone while Ethernet is unavailable. */ }
+    $('input').value = origin ? new URL('/performance/view/', origin).href : '';
+    $('.copy-view').disabled = !origin;
   }
-  setViewerLink(typeof __PHONE_DEV_ORIGIN__ === 'string' ? new URL(__PHONE_DEV_ORIGIN__).hostname : location.hostname);
   function showInvitation({ phoneOrigin, id, writer }) {
     const sender = new URL(import.meta.env.BASE_URL + 'performance/phone/', phoneOrigin);
     const params = new URLSearchParams({ 'gps-send': id, key: writer });
@@ -66,7 +91,6 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
     $('img').hidden = false;
     $('.sender-link').href = sender.href;
     $('.sender-link').hidden = false;
-    setViewerLink(sender.hostname);
   }
   function unavailable(message) {
     $('img').hidden = $('.sender-link').hidden = true;
@@ -80,11 +104,14 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
     const result = onDirection(direction);
     if (result) {
       lastResult = result;
+      if (lastTimestamp) report(result.decision, lastTimestamp);
       status(result.message, result.notice);
     }
     if (link) showInvitation(link);
   };
   function stopReading() {
+    clearTimeout(feedbackTimer);
+    feedbackTimer = pendingFeedback = null;
     clearTimeout(timer);
     clearTimeout(staleTimer);
     controller?.abort();
@@ -95,12 +122,17 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
     if (!position) return status('iPhoneのGPS送信を待っています。', 'GPS未受信');
     const now = Date.now(), age = Math.max(0, now - position.timestamp);
     const waiting = () => status('新しいGPS測位を待っています。', 'GPS更新待ち');
-    if (age > PERFORMANCE_GPS_LIMITS.maxAgeMs) return waiting();
     if (position.timestamp < lastTimestamp) return;
     if (position.timestamp > lastTimestamp) {
       lastTimestamp = position.timestamp;
       lastReceipt = now;
-      lastResult = onFix(position);
+      if (age > PERFORMANCE_GPS_LIMITS.maxAgeMs) {
+        lastResult = null;
+        report('stale', lastTimestamp);
+      } else {
+        lastResult = onFix(position);
+        report(lastResult.decision, lastTimestamp);
+      }
     }
     const remaining = Math.min(LIVE_FRESH_MS - (now - lastReceipt), PERFORMANCE_GPS_LIMITS.maxAgeMs - age);
     if (remaining <= 0 || !lastResult) return waiting();
@@ -150,7 +182,7 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
     openedAt = Date.now();
     if (!dialog.open) dialog.showModal();
     if (opening) return;
-    if (link && Date.now() < link.expiresAt) return;
+    void refreshViewerLink();
     opening = true;
     const version = ++generation;
     stopReading();
@@ -172,6 +204,7 @@ export function createPerformanceLink({ onFix, onState, direction, onDirection }
     } finally { opening = false; }
   }
   $('.performance-continue').onclick = () => dialog.close();
+  $('.performance-links').addEventListener('toggle', () => { if ($('.performance-links').open) void refreshViewerLink(); });
   $('.performance-retry').onclick = open;
   $('.copy-view').onclick = async () => {
     try { await navigator.clipboard.writeText($('input').value); $('.copy-view').textContent = 'コピーしました'; }

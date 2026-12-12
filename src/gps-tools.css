@@ -15,6 +15,14 @@
 .gps-sender main { max-width: 420px; border: 1px solid currentColor; }
 .gps-sender .loading-wordmark { display: block; width: 130px; height: 42px; margin-bottom: 20px; }
 .gps-sender .primary-button { min-height: 48px; margin: 12px 0; }
+.sender-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.sender-actions:has(#reconnect-gps) button { min-height: 48px; padding: 0 16px; color: var(--text); font: inherit; border-radius: 5px; }
+.sender-actions button:not(.primary-button) { border: 1px solid currentColor; background: var(--surface); }
+.sender-actions button:disabled { opacity: .5; }
+.sender-diagnostics { margin: 18px 0 4px; }
+.sender-diagnostics div { padding: 9px 0; border-top: 1px solid var(--line); }
+.sender-diagnostics dt { font-size: 12px; }
+.sender-diagnostics dd { margin: 4px 0 0; line-height: 1.45; font-weight: 600; font-variant-numeric: tabular-nums; }
 .gps-marker { pointer-events: none; width: 14px; height: 14px; background: #0075c9; border: 2px solid white; border-radius: 50%; box-shadow: 0 0 0 1px #004b83; z-index: 3; }
 #line-map .gps-marker { position: absolute; transform: translate(-50%, -50%); }
 @media (max-width: 600px) {
