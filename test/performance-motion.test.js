@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PerformanceRun, NUDGE_METERS, PERFORMANCE_GPS_LIMITS } from '../dev/ommf/performance-run.js';
 import { LivePrediction } from '../src/live-prediction.js';
 import { LiveTimetable } from '../src/live-timetable.js';
-import { timeAtDistance } from '../src/simulation.js';
+import { positionAlong, timeAtDistance } from '../src/simulation.js';
 import { xy, latLon } from '../src/geometry.js';
 
 const read = name => JSON.parse(readFileSync(new URL('../public/data/' + name + '.json', import.meta.url)));
@@ -18,7 +18,7 @@ function courseFor(direction = 'front') {
 const near = (value, expected) => assert.ok(Math.abs(value - expected) < 0.01, `${value} ≈ ${expected}`);
 
 for (const direction of ['front', 'back']) {
-  test(direction + ' recognises a stopped train 25 m from a platform, holds through scatter and releases on departure', () => {
+  test(direction + ' stops at a booked platform within 25 m despite GPS speed and requires onward movement to depart', () => {
     const course = courseFor(direction), { sign } = course;
     const stop = course.run.stops[1];
     const fix = (meters, speed, elapsed, speedSource = 'device') => {
@@ -26,9 +26,11 @@ for (const direction of ['front', 'back']) {
       course.track({ s: stop.s + sign * meters, speed, speedSource, accuracy: 3, timestamp }, timestamp);
       return course.snapshot(timestamp);
     };
-    assert.equal(fix(-25, 8, 0).next.station.arrived, false);
+    assert.equal(fix(-30, 8, 0).next.station.arrived, false);
     assert.equal(fix(-26, 0, 1000).next.station.arrived, false);
-    const arrived = fix(-25, 0, 2000);
+    const arrived = fix(-25, 8, 2000);
+    near(arrived.position.s, stop.s);
+    assert.equal(arrived.position.speedKmh, 0);
     assert.equal(arrived.next.station.name, stop.name);
     assert.equal(arrived.next.station.arrived, true);
     assert.equal(arrived.next.station.etaSeconds, 0);
@@ -41,11 +43,17 @@ for (const direction of ['front', 'back']) {
       assert.equal(snapshot.next.station.arrived, true);
       near(snapshot.upcoming.find(event => event.id === next.id).etaSeconds, next.etaSeconds);
     }
-    const leaving = fix(-12, 5, 6000);
+    for (const [ms, meters] of [[6000, -12], [7000, 35], [8000, 44], [9000, 21], [10000, 38], [10100, 39]]) {
+      const held = fix(meters, 5, ms);
+      near(held.position.s, stop.s);
+      assert.equal(held.position.speedKmh, 0);
+      assert.equal(held.next.station.arrived, true);
+    }
+    const leaving = fix(45, 5, 11000);
     assert.equal(leaving.next.station.name, next.name);
     near(leaving.next.station.etaSeconds, next.etaSeconds);
     assert.equal(leaving.position.speedKmh, 18);
-    assert.ok(sign * (course.positionAt(now + 7000).s - stop.s) > 0);
+    assert.ok(sign * (course.positionAt(now + 12000).s - stop.s) > 0);
   });
 
   test(direction + ' recognises the origin and terminus from either side, even without a timetable dwell', () => {
@@ -58,6 +66,48 @@ for (const direction of ['front', 'back']) {
       assert.equal(snapshot.next.station.etaSeconds, 0);
       near(snapshot.position.s, stop.s);
     }
+  });
+
+  test(direction + ' stops a GPS crossing with no platform sample, including on reacquisition', () => {
+    const course = courseFor(direction), stop = course.run.stops[1];
+    const fix = (meters, seconds) => course.track({ s: stop.s + course.sign * meters, speed: 10, accuracy: 4,
+      timestamp: now + seconds * 1000 }, now + seconds * 1000);
+    assert.ok(fix(-500, 0));
+    assert.equal(fix(39, 12), false);
+    assert.ok(fix(49, 13));
+    assert.deepEqual(course.positionAt(now + 13000), { s: stop.s, speed: 0 });
+    assert.equal(course.snapshot(now + 13000).next.station.stopped, true);
+    assert.ok(fix(59, 14));
+    assert.equal(course.snapshot(now + 14000).next.station.name, course.run.stops[2].name);
+    assert.equal(course.positionAt(now + 15000).speed, 36);
+  });
+
+  test(direction + ' can leave an estimated station stop by pressing play during GPS loss', () => {
+    const course = courseFor(direction), stop = course.run.stops[1];
+    course.track({ s: stop.s - course.sign * 60, speed: 10, accuracy: 4, timestamp: now }, now);
+    const later = now + 90000;
+    assert.deepEqual(course.positionAt(later), { s: stop.s, speed: 0 });
+    assert.equal(course.snapshot(later).next.station.stopped, true);
+    assert.equal(course.needsPlay(later), true);
+    course.togglePlayback(later);
+    assert.equal(course.motion.nextStopS, course.run.stops[2].s);
+    const next = course.run.stops[2];
+    const pace = Math.abs(next.s - stop.s) / (next.arrivalSeconds - stop.departureSeconds);
+    near(course.positionAt(later + 2000).s, stop.s + course.sign * 2 * pace);
+    assert.equal(course.snapshot(later + 5000).next.station.name, course.run.stops[2].name);
+  });
+
+  test(direction + ' holds the booked terminus through noisy GPS, lost reception and a reload', () => {
+    const course = courseFor(direction), stop = course.run.stops.at(-1);
+    course.track({ s: stop.s - course.sign * 25, speed: 12, accuracy: 4, timestamp: now }, now);
+    const restored = courseFor(direction);
+    restored.restoreMotion(structuredClone(course.motion), structuredClone(course.gpsAnchor));
+    for (const [meters, seconds] of [[15, 2], [-280, 30], [-270, 31]]) {
+      restored.track({ s: stop.s + course.sign * meters, speed: 9, accuracy: 4, timestamp: now + seconds * 1000 }, now + seconds * 1000);
+    }
+    restored.togglePlayback(now + 60000);
+    assert.deepEqual(restored.positionAt(now + 61000), { s: stop.s, speed: 0 });
+    assert.equal(restored.snapshot(now + 61000).next.station.stopped, true);
   });
 
   test(direction + ' accepts stationary fixes alternating across the platform without reversing the train', () => {
@@ -127,21 +177,249 @@ for (const direction of ['front', 'back']) {
     assert.equal(course.track({ ...gps.fix, timestamp: now }, expired), false);
   });
 
-  test(direction + ' coasts at the measured speed through long gaps and blends back to GPS', () => {
+  test(direction + ' returns from a stale high speed to the local timetable, brakes at the next station and reacquires GPS', () => {
     const course = courseFor(direction), sign = course.sign;
     const s = (course.run.stops[0].s + course.run.stops[1].s) / 2;
-    course.track({ s, speed: 10, timestamp: now, accuracy: 5 }, now);
-    assert.deepEqual(course.positionAt(now + 30000), { s: s + sign * 300, speed: 36 });
+    course.track({ s, speed: 30, timestamp: now, accuracy: 5 }, now);
+    assert.equal(course.positionAt(now + 2000).speed, 108);
+    const coast = course.positionAt(now + 30000);
+    assert.ok(coast.speed > 0 && coast.speed < 108);
+    near(coast.speed, positionAlong(course.run, timeAtDistance(course.run, coast.s)).speed);
+    near((course.positionAt(now + 30100).s - coast.s) * sign * 36, coast.speed);
 
     const received = now + 30500;
     const before = course.positionAt(received).s;
-    course.track({ s: s + sign * 240, speed: 12.5, timestamp: now + 30000, accuracy: 5 }, received);
+    const measured = before - sign * 80;
+    assert.ok(course.track({ s: measured, speed: 12.5, timestamp: now + 30000, accuracy: 5 }, received));
     near(course.positionAt(received).s, before);
-    near(course.positionAt(received + 1000).s, s + sign * 258.75);
+    near(course.positionAt(received + 1000).s, measured + sign * 18.75);
     const replica = new PerformanceRun(course.run);
     replica.motion = JSON.parse(JSON.stringify(course.motion));
     assert.deepEqual(replica.snapshot(received + 60000), course.snapshot(received + 60000));
-    assert.deepEqual(course.positionAt(received + 3600000), { s: course.endS, speed: 0 });
+    const stop = course.run.stops[1];
+    const held = course.snapshot(received + 3600000);
+    assert.deepEqual(course.positionAt(received + 3600000), { s: stop.s, speed: 0 });
+    assert.equal(held.next.station.name, stop.name);
+    assert.equal(held.next.station.arrived, true);
+    assert.equal(held.next.station.etaSeconds, 0);
+    assert.deepEqual(replica.snapshot(received + 3600000), held);
+    assert.equal(course.estimateStatus(received + 3600000).meters, Math.round(Math.abs(stop.s - measured)));
+  });
+
+  test(direction + ' counts estimated travel since capture across stops, manual jumps and reloads', () => {
+    const course = courseFor(direction), s = course.startS + course.sign * 1500;
+    const status = (seconds, meters) => ({ seconds, meters, confirming: false });
+    assert.equal(course.estimateStatus(now), null);
+    course.track({ s, speed: 9, timestamp: now, accuracy: 4 }, now + 2000);
+    assert.equal(course.estimateStatus(now + 4500), null);
+    const travelled = Math.abs(course.positionAt(now + 20000).s - s);
+    assert.deepEqual(course.estimateStatus(now + 20000), status(20, Math.round(travelled)));
+    assert.deepEqual(course.estimateStatus(now + 20800), status(20, Math.round(travelled)));
+    course.togglePlayback(now + 20000);
+    course.nudge(1, now + 21000);
+    course.jump(1, now + 23000);
+    assert.deepEqual(course.estimateStatus(now + 30000), status(30, Math.round(travelled)));
+    const restored = courseFor(direction);
+    restored.restoreMotion(structuredClone(course.motion), structuredClone(course.gpsAnchor));
+    assert.deepEqual(restored.estimateStatus(now + 30000), status(30, Math.round(travelled)));
+    restored.togglePlayback(now + 30000);
+    const resumed = Math.abs(restored.positionAt(now + 35000).s - restored.motion.s);
+    assert.ok(resumed > 0);
+    assert.deepEqual(restored.estimateStatus(now + 35000), status(35, Math.round(travelled + resumed)));
+    const end = courseFor(direction);
+    end.track({ s: end.endS - end.sign * 35, speed: 9, timestamp: now, accuracy: 4 }, now);
+    assert.deepEqual(end.estimateStatus(now + 60000), status(60, 35));
+  });
+
+  test(direction + ' requires consecutive plausible measurements for a distant GPS recovery', () => {
+    const course = courseFor(direction), s = course.startS + course.sign * 1500;
+    const fix = (meters, seconds) => ({ s: s + course.sign * meters, timestamp: now + seconds * 1000, speed: 9, accuracy: 4 });
+    const put = (meters, seconds) => course.track(fix(meters, seconds), now + seconds * 1000);
+    assert.ok(put(0, 0));
+    const motion = course.motion, delay = course.run.delay;
+    const uninterrupted = course.positionAt(now + 43000);
+    assert.equal(put(900, 20), false);
+    assert.deepEqual(course.estimateStatus(now + 20000), { seconds: 20, meters: Math.round(Math.abs(course.positionAt(now + 20000).s - s)), confirming: true });
+    assert.equal(put(909, 20), false); // Same capture time.
+    assert.equal(course.track(fix(909, 19), now + 20000), false);
+    assert.equal(put(800, 21), false); // Backwards beyond GPS accuracy.
+    assert.equal(put(1150, 22), false); // Too fast to be the same train.
+    assert.equal(course.estimateStatus(now + 30500).confirming, true);
+    assert.equal(course.estimateStatus(now + 42500).confirming, false);
+    assert.equal(put(1200, 43), false); // Previous candidate expired.
+    assert.equal(course.motion, motion);
+    assert.equal(course.run.delay, delay);
+    assert.deepEqual(course.positionAt(now + 43000), uninterrupted);
+    assert.ok(put(1290, 53)); // The returning GPS only updates once every ten seconds.
+    near(course.positionAt(now + 53000).s, s + course.sign * 1290);
+    assert.equal(course.estimateStatus(now + 53000), null);
+    assert.equal(put(2000, 61), false);
+    assert.ok(put(1371, 62)); // Near the estimate again; one valid fix suffices.
+    assert.equal(course.estimateStatus(now + 62000), null);
+  });
+
+  test(direction + ' releases the platform on repeated movement inside 25 m with or without device speed', () => {
+    for (const useSpeed of [true, false]) {
+      const course = courseFor(direction), gps = new LivePrediction(railway, stations, direction);
+      const stop = course.run.stops[1], following = course.run.stops[2];
+      const phoneAtRest = stop.s - course.sign * (useSpeed ? 18 : 0);
+      function report(offset, seconds, speed) {
+        const timestamp = now + seconds * 1000, [longitude, latitude] = gps.profile.coordinateAt(phoneAtRest + course.sign * offset);
+        const heldStationS = course.heldStationS(course.positionAt(timestamp));
+        const fix = gps.projectFix({ coords: { latitude, longitude, accuracy: 4, speed: useSpeed ? speed : null }, timestamp },
+          timestamp, { ...PERFORMANCE_GPS_LIMITS, heldStationS });
+        assert.ok(fix && course.track(fix, timestamp));
+        gps.commitFix(course.latestFix);
+      }
+      report(0, -3, 0);
+      report(0, 0, 0);
+      report(2, 1, 2);
+      assert.equal(course.motion.nextStopS, stop.s);
+      report(9, 3, 4);
+      if (!useSpeed) assert.equal(course.motion.nextStopS, stop.s);
+      else assert.equal(course.motion.nextStopS, following.s);
+      report(17, 5, 4);
+      assert.equal(course.motion.stationS, stop.s);
+      assert.equal(course.motion.nextStopS, following.s);
+      assert.ok(course.motion.speed > 0);
+      report(24, 7, 4);
+      assert.ok(course.sign * (course.positionAt(now + 7500).s - stop.s) > 0);
+      assert.equal(course.snapshot(now + 7500).next.station.name, following.name);
+    }
+  });
+
+  test(direction + ' keeps the approaching train on the platform until it has stopped and started moving again', () => {
+    const course = courseFor(direction), stop = course.run.stops[1];
+    for (const [seconds, offset, speed] of [[0, -24, 6], [4, 1, 6], [6, 13, 6], [8, 16, 0], [10, 18, 2], [12, 26, 4]]) {
+      const timestamp = now + seconds * 1000;
+      course.track({ timestamp, s: stop.s + course.sign * offset, speed, speedSource: 'device', accuracy: 4 }, timestamp);
+      assert.equal(course.motion.nextStopS, seconds < 12 ? stop.s : course.run.stops[2].s);
+    }
+  });
+
+  test(direction + ' accepts sparse, delayed low-accuracy readings only when their rail positions agree', () => {
+    const course = courseFor(direction), gps = new LivePrediction(railway, stations, direction);
+    const start = course.run.stops[1].s + course.sign * 500;
+    function report(offset, seconds, accuracy, delay) {
+      const [longitude, latitude] = gps.profile.coordinateAt(start + course.sign * offset);
+      const timestamp = now + seconds * 1000, receipt = timestamp + delay;
+      const fix = gps.projectFix({ coords: { latitude, longitude, accuracy, speed: 8 }, timestamp }, receipt, PERFORMANCE_GPS_LIMITS);
+      if (!fix || !course.track(fix, receipt)) return false;
+      gps.commitFix(course.latestFix);
+      return true;
+    }
+    assert.equal(report(0, 0, 510, 0), false);
+    assert.equal(report(0, 1, 140, 9000), false);
+    assert.equal(report(300, 2, 135, 9000), false);
+    assert.equal(course.motion, null);
+    assert.ok(report(380, 12, 130, 9000));
+    assert.equal(course.motion.assisted, true);
+    const measured = start + course.sign * 380;
+    const scheduled = positionAlong(course.run, timeAtDistance(course.run, measured)).speed / 3.6;
+    assert.ok(course.motion.speed >= Math.min(8, scheduled) && course.motion.speed <= Math.max(8, scheduled));
+    near(course.motion.s, measured + course.sign * 9 * course.motion.speed);
+    assert.ok(course.hasFreshGps(now + 21000));
+    assert.equal(course.hasFreshGps(now + 24999), false);
+    assert.equal(report(388, 13, 4, 13000), false);
+    assert.ok(report(500, 27, 6, 0));
+  });
+
+  test(direction + ' compares delayed returning positions at their actual capture times', () => {
+    const course = courseFor(direction), s = course.startS + course.sign * 1500;
+    const fix = (distance, elapsed) => ({ s: s + course.sign * distance, timestamp: now + elapsed, speed: 40, accuracy: 4 });
+    assert.ok(course.track(fix(0, -7900), now));
+    assert.ok(course.track(fix(144, -4300), now + 3500));
+    assert.equal(course.estimateStatus(now + 3500), null);
+  });
+
+  test(direction + ' reconciles 350 m fixes with the delayed timetable and gives a sharper GPS fix precedence', () => {
+    const course = courseFor(direction), gps = new LivePrediction(railway, stations, direction);
+    const start = (course.run.stops[1].s + course.run.stops[2].s) / 2;
+    const put = (s, seconds, accuracy, speed) => {
+      const timestamp = now + seconds * 1000, [longitude, latitude] = gps.profile.coordinateAt(s);
+      const fix = gps.projectFix({ timestamp, coords: { longitude, latitude, accuracy, speed } }, timestamp, PERFORMANCE_GPS_LIMITS);
+      if (!fix || !course.track(fix, timestamp)) return false;
+      gps.commitFix(course.latestFix);
+      return true;
+    };
+    assert.ok(put(start, 0, 5, 10));
+    const planned = positionAlong(course.run, course.run.secondsAt(now + 6000) - course.run.delay).s;
+    const noisy = planned + course.sign * 80;
+    assert.equal(put(noisy - course.sign * 10, 5, 350, 10), false);
+    assert.ok(put(noisy, 6, 350, 10));
+    assert.ok(course.motion.assisted);
+    assert.ok(course.sign * (course.motion.s - planned) > 0);
+    assert.ok(Math.abs(course.motion.s - planned) < Math.abs(noisy - planned) / 2);
+    const precise = planned + course.sign * 3;
+    assert.ok(put(precise, 7, 4, 2));
+    near(course.motion.s, precise);
+    near(course.positionAt(now + 8000).s, precise + course.sign * 2);
+    assert.equal(course.motion.assisted, false);
+  });
+
+  test(direction + ' replaces a stuck high device speed with measured travel and holds a confirmed stop', () => {
+    const course = courseFor(direction);
+    const start = (course.run.stops[1].s + course.run.stops[2].s) / 2;
+    for (let second = 0; second <= 20; second++) {
+      const timestamp = now + second * 1000;
+      const distance = Math.min(second, 8) * 4;
+      assert.ok(course.track({ timestamp, s: start + course.sign * distance, speedSource: 'device', speed: 25, accuracy: 3 }, timestamp));
+      if (second === 0) near(course.positionAt(timestamp).speed, 90);
+      if (second === 7) near(course.positionAt(timestamp).speed, 14.4);
+      if (second >= 16) near(course.positionAt(timestamp).speed, 0);
+    }
+    assert.deepEqual(course.positionAt(now + 60000), { s: start + course.sign * 32, speed: 0 });
+  });
+
+  test(direction + ' confirms a distant station stop when successive readings straddle the platform', () => {
+    const course = courseFor(direction), stop = course.run.stops[1];
+    const fix = (meters, speed, elapsed) => course.track({ s: stop.s + course.sign * meters, speed, speedSource: 'device',
+      timestamp: now + elapsed, accuracy: 4 }, now + elapsed);
+    assert.ok(fix(-900, 9, 0));
+    assert.equal(fix(24, 0, 20000), false);
+    assert.ok(fix(-24, 0, 20100));
+    assert.equal(course.snapshot(now + 20100).next.station.arrived, true);
+    assert.deepEqual(course.positionAt(now + 20100), { s: stop.s, speed: 0 });
+  });
+
+  test(direction + ' can undo and repeat both crossings at every tunnel', () => {
+    const course = courseFor(direction), { sign } = course;
+    for (const tunnel of course.run.tunnels) {
+      const entrance = sign > 0 ? tunnel.start : tunnel.end;
+      course.relocate(entrance - sign * 0.001, now);
+      const enter = course.target(1, now);
+      assert.equal(enter.featureId, tunnel.id);
+      assert.equal(enter.type, 'tunnel_enter');
+      course.jump(1, now);
+      assert.equal(course.snapshot(now).position.tunnelId, tunnel.id);
+      assert.equal(course.target(-1, now).type, 'before_entrance');
+      course.jump(-1, now);
+      assert.equal(course.snapshot(now).position.inTunnel, false);
+      assert.equal(course.operatorCue.type, 'tunnel_exit');
+      assert.equal(course.target(1, now), enter);
+      course.jump(1, now);
+      assert.equal(course.target(1, now).type, 'tunnel_exit');
+      course.jump(1, now);
+      assert.equal(course.snapshot(now).position.inTunnel, false);
+      assert.equal(course.target(-1, now).type, 'inside');
+      course.jump(-1, now);
+      assert.equal(course.snapshot(now).position.tunnelId, tunnel.id);
+      assert.equal(course.operatorCue.type, 'tunnel_enter');
+    }
+  });
+
+  test(direction + ' jumps to the displayed entrance when GPS crosses it before the click', () => {
+    const course = courseFor(direction), entrance = course.spots.find(point => point.type === 'tunnel_enter');
+    const fix = (offset, time) => course.track({ s: entrance.s + course.sign * offset, speed: 10, accuracy: 3, timestamp: time }, time);
+    fix(-1, now);
+    const displayed = course.target(1, now);
+    assert.equal(displayed, entrance);
+    fix(1, now + 200);
+    assert.equal(course.target(1, now + 200).type, 'tunnel_exit');
+    assert.ok(course.jump(1, now + 200, displayed));
+    assert.equal(course.operatorCue, displayed);
+    near(course.positionAt(now + 200).s, entrance.s);
+    assert.ok(course.snapshot(now + 200).position.inTunnel);
   });
 
   test(direction + ' corrects either side of a tunnel exit and takes the next fresh fix', () => {
@@ -186,8 +464,9 @@ test('a lateral offset snaps to the track and a rejected outlier does not influe
   near(gps.fix.s, s);
   near(gps.fix.offsetMeters, 110);
   course.track(gps.fix, now);
+  const forecast = course.positionAt(now + 6000);
   assert.equal(put(400, now + 1000), false);
-  near(course.positionAt(now + 6000).s, s + 48);
+  assert.deepEqual(course.positionAt(now + 6000), forecast);
 });
 
 test('an explicit pause freezes position and countdown; a paused nudge becomes the new starting point', () => {
@@ -203,7 +482,10 @@ test('an explicit pause freezes position and countdown; a paused nudge becomes t
   course.nudge(-1, now + 7100);
   assert.deepEqual(course.positionAt(now + 30000), { s: s + 10 - NUDGE_METERS, speed: 0 });
   course.togglePlayback(now + 30000);
-  assert.deepEqual(course.positionAt(now + 32000), { s: s + 30 - NUDGE_METERS, speed: 36 });
+  const corrected = s + 10 - NUDGE_METERS;
+  const pace = positionAlong(course.run, timeAtDistance(course.run, corrected)).speed;
+  near(course.positionAt(now + 32000).s, corrected + 2 * pace / 3.6);
+  near(course.positionAt(now + 32000).speed, pace);
 });
 
 test('resume uses a fresh fix received while paused, including inside a tunnel', () => {
@@ -237,20 +519,60 @@ test('position differences supply missing speed and a stopped GPS stays stopped 
   assert.equal(fix(47, 4000, 0), 0);
   assert.deepEqual(course.positionAt(now + 60000), stopped);
   course.togglePlayback(now + 60000);
-  near(course.positionAt(now + 63000).s, stopped.s + 45);
+  const planned = positionAlong(course.run, timeAtDistance(course.run, stopped.s)).speed;
+  near(course.positionAt(now + 63000).s, stopped.s + 3 * planned / 3.6);
 });
 
-test('widely spaced fixes without device speed re-establish a measured pace', () => {
+test('widely spaced fixes near the estimate re-establish a measured pace without device speed', () => {
   const course = courseFor(), gps = new LivePrediction(railway, stations);
   const start = course.startS + 500;
   for (const seconds of [0, 25]) {
     const timestamp = now + seconds * 1000;
-    const [longitude, latitude] = gps.profile.coordinateAt(start + seconds * 6);
+    const [longitude, latitude] = gps.profile.coordinateAt(start + seconds * 12);
     assert.ok(gps.accept({ timestamp, coords: { longitude, latitude, speed: null, accuracy: 5 } }, timestamp, PERFORMANCE_GPS_LIMITS));
-    course.track(gps.fix, timestamp);
+    assert.ok(course.track(gps.fix, timestamp));
   }
-  near(course.positionAt(now + 30000).speed, 21.6);
-  near(course.positionAt(now + 30000).s, start + 180);
+  near(course.positionAt(now + 27000).speed, 43.2);
+  near(course.positionAt(now + 27000).s, start + 324);
+});
+
+test('speedless fixes with a 60 m error radius detect the measured departure before the next gap', () => {
+  const course = courseFor('back'), gps = new LivePrediction(railway, stations, 'back');
+  const stop = course.run.stops.find(stop => stop.name === '高尾');
+  const offsets = [-18, -14, -6, -2, 4, 10, 16, 23, 32, 45, 52, 68, 76, 83, 92];
+  for (const [index, meters] of offsets.entries()) {
+    const timestamp = now + index * 1000, [longitude, latitude] = gps.profile.coordinateAt(stop.s - meters);
+    const fix = gps.projectFix({ timestamp, coords: { longitude, latitude, speed: null, accuracy: 60 } }, timestamp,
+      { ...PERFORMANCE_GPS_LIMITS, heldStationS: course.heldStationS(course.positionAt(timestamp)) });
+    assert.ok(fix && course.track(fix, timestamp));
+    gps.commitFix(course.latestFix, false, 15000);
+    if (meters <= 32) assert.equal(course.motion.nextStopS, stop.s);
+  }
+  assert.equal(course.motion.nextStopS, course.nextStopAfter(stop.s).s);
+  assert.ok(course.motion.speed > 0);
+  assert.ok(course.positionAt(now + 20000).s < stop.s);
+});
+
+test('a confirmed GPS relocation derives missing speed from the returning pair', () => {
+  const course = courseFor(), gps = new LivePrediction(railway, stations), start = course.run.stops[1].s + 500;
+  function measure(meters, seconds, speed) {
+    const timestamp = now + seconds * 1000, [longitude, latitude] = gps.profile.coordinateAt(start + meters);
+    const recovering = course.gpsLost(timestamp);
+    const fix = gps.projectFix({ timestamp, coords: { longitude, latitude, accuracy: 4, speed } }, timestamp, {
+      ...PERFORMANCE_GPS_LIMITS, reacquireAfterSeconds: recovering ? 0 : PERFORMANCE_GPS_LIMITS.reacquireAfterSeconds,
+    });
+    if (!fix || !course.track(fix, timestamp)) return false;
+    gps.commitFix(course.latestFix, recovering);
+    return true;
+  }
+  assert.ok(measure(0, 0, 9));
+  assert.equal(measure(800, 20, null), false);
+  near(gps.fix.s, start);
+  near(gps.speedAnchor.s, start);
+  assert.ok(measure(820, 22, null));
+  near(gps.fix.speed, 10);
+  near(course.positionAt(now + 23000).speed, 36);
+  near(gps.speedAnchor.s, start + 820);
 });
 
 test('a fresh zero-speed fix can be paused and retains measured zero on resume', () => {
@@ -264,5 +586,5 @@ test('a fresh zero-speed fix can be paused and retains measured zero on resume',
   assert.equal(course.motion.paused, false);
   assert.equal(course.positionAt(now + 3500).speed, 0);
   course.track({ s: s + 7, speed: 5, timestamp: now + 4000, accuracy: 3 }, now + 4000);
-  near(course.positionAt(now + 10000).s, s + 37);
+  near(course.positionAt(now + 7000).s, s + 22);
 });

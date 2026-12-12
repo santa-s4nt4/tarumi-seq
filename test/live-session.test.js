@@ -43,36 +43,85 @@ test('HTTP pages and unavailable geolocation fail without starting a watch', asy
   await unsupported.start(); assert.deepEqual(statuses, ['unsupported']);
 });
 
-test('performance sampling requests at 10 Hz with one outstanding read and delivers each new measurement once', async t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
+test('the phone requests a fresh fix immediately and each second even with a slow read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
   const requests = [], fixes = [];
   let watch;
-  const session = new LiveSession({ sampleIntervalMs: 100, wakeLock: null, secure: true, onStatus() {},
+  const session = new LiveSession({ sampleIntervalMs: 1000, wakeLock: null, secure: true, onStatus() {},
     onFix: position => fixes.push(position.timestamp), geolocation: {
       watchPosition(ok) { watch = ok; return 1; }, clearWatch() {},
-      getCurrentPosition(ok, error, options) { requests.push({ ok, error, options }); },
+      getCurrentPosition(ok, error, options) { requests.push({ ok, error, options, at: Date.now() }); },
     } });
-  t.mock.timers.tick(1000);
   assert.equal(requests.length, 0);
   await session.start();
-  watch({ timestamp: 1000 });
-  t.mock.timers.tick(500);
+  t.mock.timers.tick(999);
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].options, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
-  requests[0].ok({ timestamp: 1000 });
-  t.mock.timers.tick(100);
-  requests[1].ok({ timestamp: 1100 });
-  watch({ timestamp: 1050 });
-  watch({ timestamp: 1200 });
-  t.mock.timers.tick(100);
+  t.mock.timers.tick(1);
+  requests[1].ok({ timestamp: 101000 });
+  watch({ timestamp: 101000 });
+  requests[0].ok({ timestamp: 101050 });
+  watch({ timestamp: 101200 });
+  t.mock.timers.tick(1000);
+  requests[2].ok({ timestamp: 101000 });
+  t.mock.timers.tick(1000);
+  assert.deepEqual(requests.map(read => read.at), [100000, 101000, 102000, 103000]);
+  assert.deepEqual(requests[0].options, { enableHighAccuracy: true, maximumAge: 0, timeout: 3000 });
   const oldWatch = watch;
   session.stop('hidden');
-  t.mock.timers.tick(1000);
-  assert.equal(requests.length, 3);
+  t.mock.timers.tick(2000);
+  assert.equal(requests.length, 4);
   await session.start();
-  requests[2].ok({ timestamp: 1300 });
-  oldWatch({ timestamp: 1300 });
-  watch({ timestamp: 1400 });
-  assert.deepEqual(fixes, [1000, 1100, 1200, 1400]);
+  assert.equal(requests.length, 5);
+  requests[3].ok({ timestamp: 105000 });
+  oldWatch({ timestamp: 105000 });
+  watch({ timestamp: 105100 });
+  assert.deepEqual(fixes, [101000, 101050, 101200, 105100]);
   session.stop();
+});
+
+test('a silent performance watch is reacquired even if its outstanding one-shot never completes', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  const watches = [], reads = [], cleared = [], fixes = [];
+  const session = new LiveSession({ sampleIntervalMs: 1000, wakeLock: null, secure: true, onStatus() {},
+    onFix: fix => fixes.push(fix.timestamp), geolocation: {
+      watchPosition(ok, fail, options) { watches.push({ ok, fail, options }); return watches.length; },
+      clearWatch(id) { cleared.push(id); }, getCurrentPosition(ok) { reads.push(ok); },
+    } });
+  await session.start();
+  assert.deepEqual(watches[0].options, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  for (let second = 1; second <= 34; second++) t.mock.timers.tick(1000);
+  assert.equal(reads.length, 4);
+  t.mock.timers.tick(1000);
+  assert.equal(reads.length, 5);
+  assert.equal(watches.length, 2);
+  assert.deepEqual(cleared, [1]);
+  watches[0].fail({ code: 1 });
+  reads[0]({ timestamp: Date.now() });
+  watches[0].ok({ timestamp: Date.now() });
+  assert.deepEqual(fixes, []);
+  watches[1].ok({ timestamp: Date.now() });
+  assert.deepEqual(fixes, [Date.now()]);
+  session.stop();
+  t.mock.timers.tick(60000);
+  assert.deepEqual(cleared, [1, 2]);
+  assert.equal(watches.length, 2);
+});
+
+test('a recoverable provider error retries promptly and a fresh sample cancels the retry', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  const watches = [], cleared = [];
+  const session = new LiveSession({ sampleIntervalMs: 1000, wakeLock: null, secure: true, onStatus() {}, onFix() {},
+    geolocation: { watchPosition(ok, fail) { watches.push({ ok, fail }); return watches.length; }, clearWatch(id) { cleared.push(id); } } });
+  await session.start();
+  watches[0].fail({ code: 2 });
+  t.mock.timers.tick(2000);
+  assert.deepEqual(cleared, [1]);
+  watches[1].fail({ code: 3 });
+  watches[1].ok({ timestamp: Date.now() });
+  t.mock.timers.tick(2100);
+  assert.equal(watches.length, 2);
+  watches[1].fail({ code: 1 });
+  t.mock.timers.tick(60000);
+  assert.equal(watches.length, 2);
+  assert.equal(session.active, false);
 });

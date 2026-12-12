@@ -3,8 +3,8 @@ import { japanDate, serviceDayAt, serviceDayEpoch } from './timetable-reference.
 import { servesExperienceSection } from './journey.js';
 
 export class LiveTimetable {
-  constructor(timetable, railway, stations) {
-    Object.assign(this, { timetable, railway, stations });
+  constructor(timetable, railway, stations, includeTrain = servesExperienceSection) {
+    Object.assign(this, { timetable, railway, stations, includeTrain });
   }
 
   at(now) {
@@ -16,7 +16,7 @@ export class LiveTimetable {
       this.epoch = epoch;
       const day = serviceDayAt(now);
       this.runs = this.timetable.trains
-        .filter(train => servesExperienceSection(train) && (train.operatingDays === 'daily' || day === 'holiday'))
+        .filter(train => this.includeTrain(train) && (train.operatingDays === 'daily' || day === 'holiday'))
         .map(train => new TrainRun(buildScheduledRun(this.timetable, this.railway, this.stations, {
           trainId: train.id, stationOrder: train.stops[0].station, day,
         }), this.epoch));

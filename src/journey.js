@@ -5,6 +5,9 @@ export const directionName = direction => direction === 'front' ? '樽見行き'
 export const serviceLabel = (train, stations) => `${stations.find(station => station.order === train.stops[0].station)?.name ?? ''}発　${train.stops[0].departure}–${train.stops.at(-1).arrival ?? train.stops.at(-1).departure}`;
 // Services terminating at Motosu from Ogaki never enter the experience section.
 export const servesExperienceSection = train => [9, 19].every(station => train.stops.some(stop => stop.station === station));
+export const servesPerformanceRoute = train => servesExperienceSection(train) ||
+  (train.stops[0].station === 1 && train.stops.at(-1).station === 9);
+
 // Keep the diagram's published section departure/arrival times, including
 // through trains' Motosu calls, without changing the full timetable used by LIVE.
 export function customTimetable(timetable) {
@@ -30,16 +33,19 @@ export function activeServices(timetable, now) {
     return seconds >= plan.start && seconds <= plan.end;
   });
 }
-export function nearestRun(runs, profile, position, now, { maxAccuracy = 50, maxRouteOffset = 100 } = {}) {
-  if (!position || !Number.isFinite(position.coords?.accuracy) || position.coords.accuracy > maxAccuracy ||
+export function nearestRun(runs, profile, position, now, { maxAccuracy = 50, maxRouteOffset = 100, singleFixAccuracy = maxAccuracy, routeOffsetFromAccuracy = false } = {}) {
+  const accuracy = position?.coords?.accuracy;
+  if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > maxAccuracy || !Number.isFinite(position.timestamp) ||
+      ![position.coords.longitude, position.coords.latitude].every(Number.isFinite) ||
       now - position.timestamp > 15000 || position.timestamp - now > 5000) return null;
   const point = profile.project(position.coords.longitude, position.coords.latitude);
-  if (point.offsetMeters > maxRouteOffset) return null;
-  const choices = runs.map(run => ({ run, difference: Math.abs(positionAlong(run, run.secondsAt(now) - run.delay).s - point.s) }))
+  if (point.offsetMeters > (routeOffsetFromAccuracy ? Math.max(maxRouteOffset, accuracy) : maxRouteOffset)) return null;
+  const choices = runs.map(run => ({ run, difference: Math.abs(positionAlong(run, run.secondsAt(position.timestamp) - run.delay).s - point.s) }))
     .sort((a, b) => a.difference - b.difference);
   // Crossings can put two trains together. Wait for an unambiguous fix instead
   // of silently choosing a direction that cannot be inferred from one point.
-  if (!choices.length || choices[0].difference > 3000 || (choices[1] && choices[1].difference - choices[0].difference < 150)) return null;
+  const reach = accuracy > singleFixAccuracy ? accuracy + maxRouteOffset : 3000;
+  if (!choices.length || choices[0].difference > reach || (choices[1] && choices[1].difference - choices[0].difference < Math.max(150, 2 * accuracy))) return null;
   return choices[0].run;
 }
 export function customPlan(timetable, railway, stations, selection) {

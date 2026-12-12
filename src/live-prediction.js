@@ -3,6 +3,7 @@ import { createRailProfile } from './rail-elevation.js';
 export const LIVE_MAX_ACCURACY = 50;
 export const LIVE_MAX_ROUTE_OFFSET = 100;
 export const LIVE_FRESH_MS = 3000;
+export const MAX_GPS_SPEED = 55; // metres per second
 const MOVING_SPEED = 0.8;
 
 // This model uses the device's measured position and speed, independently of
@@ -16,8 +17,17 @@ export class LivePrediction {
   }
   reset() { this.fix = null; this.measurement = null; this.speedAnchor = null; this.status = 'waiting'; }
   setDirection(direction) { this.direction = direction === 'back' ? 'back' : 'front'; this.sign = this.direction === 'front' ? 1 : -1; this.reset(); }
-  accept(position, now = Date.now(), { ignoreTunnels = false, maxAccuracy = LIVE_MAX_ACCURACY, maxRouteOffset = LIVE_MAX_ROUTE_OFFSET,
-    reacquireAfterSeconds = Infinity, speedWindowSeconds = 15, maxAgeMs = LIVE_FRESH_MS, stationJitterMeters = 0, heldStationS } = {}) {
+  accept(position, now, options) {
+    const fix = this.projectFix(position, now, options);
+    if (!fix) return false;
+    this.commitFix(fix);
+    return true;
+  }
+  // A proposed fix can be checked against the run before it affects the next
+  // projection, speed calculation or displayed position.
+  projectFix(position, now = Date.now(), { ignoreTunnels = false, maxAccuracy = LIVE_MAX_ACCURACY, maxRouteOffset = LIVE_MAX_ROUTE_OFFSET,
+    reacquireAfterSeconds = Infinity, speedWindowSeconds = 15, maxAgeMs = LIVE_FRESH_MS, stationJitterMeters = 0, heldStationS,
+    routeOffsetFromAccuracy = false, singleFixAccuracy = maxAccuracy } = {}) {
     const c = position?.coords, timestamp = position?.timestamp;
     if (!c || !Number.isFinite(c.latitude) || Math.abs(c.latitude) > 90 || !Number.isFinite(c.longitude) || Math.abs(c.longitude) > 180 || !Number.isFinite(timestamp)) {
       this.status = 'invalid'; return false;
@@ -31,21 +41,26 @@ export class LivePrediction {
     const previousS = previous && (heldStationS ?? previous.s);
     const projected = this.profile.project(c.longitude, c.latitude, previousS);
     this.measurement.offsetMeters = projected.offsetMeters;
-    if (projected.offsetMeters > maxRouteOffset) { this.status = 'off-route'; return false; }
+    const corridor = routeOffsetFromAccuracy ? Math.max(maxRouteOffset, c.accuracy) : maxRouteOffset;
+    if (projected.offsetMeters > corridor) { this.status = 'off-route'; return false; }
     if (ignoreTunnels && this.tunnels.some(tunnel => projected.s >= tunnel.start && projected.s <= tunnel.end)) {
       this.status = 'tunnel'; return false;
     }
-    const delta = previous ? projected.s - previousS : 0;
-    const jump = previous && Math.abs(delta) > 55 * seconds + previous.accuracy + c.accuracy + 30;
+    // A held marker stays on the platform. Check the receiver's movement
+    // against its last reading so a genuine departure can clear the platform.
+    const referenceS = heldStationS != null && previous ? previous.measuredS ?? previous.s : previousS;
+    const delta = previous ? projected.s - referenceS : 0;
+    const jump = previous && Math.abs(delta) > MAX_GPS_SPEED * seconds + previous.accuracy + c.accuracy + 30;
     const backwards = previous && this.sign * delta < -Math.max(30, previous.accuracy + c.accuracy);
     if (jump || backwards) {
       // Fixes on opposite ends of the same platform can arrive a few
       // hundred milliseconds apart while the train is standing still.
       const platformScatter = stationJitterMeters > 0 && (c.speed == null || c.speed <= 1.2) && this.stations.some(stop =>
         Math.abs(stop.s - (previous.measuredS ?? previous.s)) <= stationJitterMeters && Math.abs(stop.s - projected.s) <= stationJitterMeters);
-      if (!platformScatter) { this.status = jump ? 'jump' : 'direction'; return false; }
+      const atHeldPlatform = heldStationS != null && Math.abs(projected.s - heldStationS) <= stationJitterMeters;
+      if (!atHeldPlatform && !platformScatter) { this.status = jump ? 'jump' : 'direction'; return false; }
     }
-    let speed = Number.isFinite(c.speed) && c.speed >= 0 && c.speed <= 55 ? c.speed : null;
+    let speed = Number.isFinite(c.speed) && c.speed >= 0 && c.speed <= MAX_GPS_SPEED ? c.speed : null;
     let speedSource = speed === null ? null : 'device';
     const anchor = this.speedAnchor;
     const span = anchor ? (timestamp - anchor.timestamp) / 1000 : 0;
@@ -53,19 +68,27 @@ export class LivePrediction {
       if (span >= 2) {
         const movement = this.sign * (projected.s - anchor.s);
         const noise = Math.max(3, (anchor.accuracy + c.accuracy) / 4);
-        if (previous || (movement >= -noise && movement <= 55 * span + noise)) {
-          speed = movement <= noise ? 0 : Math.min(55, movement / span);
+        if (previous || (movement >= -noise && movement <= MAX_GPS_SPEED * span + noise)) {
+          speed = movement <= noise ? 0 : Math.min(MAX_GPS_SPEED, movement / span);
         }
       } else speed = previous?.speed ?? null;
       speedSource = speed === null ? null : 'position-difference';
     }
-    if (!anchor || speedSource === 'device' || span >= 4) this.speedAnchor = { s: projected.s, accuracy: c.accuracy, timestamp };
     // Reject small backwards GPS jitter while preserving a genuine direction
     // change as an explicit user choice.
-    const s = previous ? this.sign > 0 ? Math.max(previousS, projected.s) : Math.min(previousS, projected.s) : projected.s;
-    this.fix = { ...projected, measuredS: projected.s, s, speed, speedSource, accuracy: c.accuracy, timestamp };
+    const refining = previous?.accuracy > singleFixAccuracy && c.accuracy <= singleFixAccuracy;
+    const s = previous && !refining ? this.sign > 0 ? Math.max(previousS, projected.s) : Math.min(previousS, projected.s) : projected.s;
+    return { ...projected, measuredS: projected.s, s, speed, speedSource, accuracy: c.accuracy, timestamp };
+  }
+  commitFix(fix, resetSpeedAnchor = false, stationaryWindowMs = 4000) {
+    // With imprecise, speedless fixes, several seconds of real travel can fit
+    // inside the error radius. Keep measuring from the same point for longer.
+    const windowMs = fix.speed === 0 && fix.speedSource === 'position-difference' ? stationaryWindowMs : 4000;
+    if (resetSpeedAnchor || !this.speedAnchor || fix.speedSource === 'device' || fix.timestamp - this.speedAnchor.timestamp >= windowMs) {
+      this.speedAnchor = { s: fix.measuredS, accuracy: fix.accuracy, timestamp: fix.timestamp };
+    }
+    this.fix = fix;
     this.status = 'tracking';
-    return true;
   }
   snapshot(now = Date.now()) {
     if (!this.fix || this.status !== 'tracking') return { status: this.status, measurement: this.measurement, prediction: null };
