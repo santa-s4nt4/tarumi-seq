@@ -1,13 +1,29 @@
 import { railMotionAt } from '../dev/ommf/performance-run.js';
+import { positionAlong } from '../src/simulation.js';
+
+// The host sends arrivals and departures separately. Rebuild the stops used
+// by positionAlong so the timetable speed also advances between host packets.
+function timetableStops(course) {
+  const stops = [];
+  for (const { type, s, t } of course) {
+    if (!['station_arrival', 'station_departure', 'terminal_arrival'].includes(type)) continue;
+    const last = stops.at(-1);
+    if (type === 'station_departure' && last && last.s === s) last.departureSeconds = t;
+    else stops.push({ s, arrivalSeconds: t, departureSeconds: t });
+  }
+  return stops;
+}
 
 // Use timetable seconds before acquisition, then trip metres from the same
 // motion anchor as the displays. The Mac keeps ticking between host packets.
 function cueClock(send) {
   let points = [], sent = new Set(), state, receivedAt, previous, previousClock;
   let spatial = false, startS, endS;
+  let run = { stops: [] }, lastSpeedAt = -Infinity;
+  const motionAt = clock => railMotionAt(state.motion, clock, startS, endS, run);
   function cursor(clock) {
     if (!spatial) return (clock - state.epoch) / 1000 - state.delay;
-    const { s } = railMotionAt(state.motion, clock, startS, endS);
+    const { s } = motionAt(clock);
     return Math.sign(endS - startS) * (s - startS);
   }
   function boundary(point) {
@@ -34,7 +50,19 @@ function cueClock(send) {
   }
   return {
     tick() {
-      if (state?.train) advance(state.clock + performance.now() - receivedAt);
+      if (!state?.train) return;
+      const now = performance.now(), clock = state.clock + now - receivedAt;
+      advance(clock);
+      if (now - lastSpeedAt < 1000 || !Number.isFinite(startS) || !Number.isFinite(endS)) return;
+      lastSpeedAt = now;
+      const seconds = (clock - state.epoch) / 1000;
+      let speed = null;
+      if (spatial) speed = motionAt(clock).speed;
+      else if (run.stops.length >= 2 && (state.holdTerminal ||
+          (seconds >= state.start + Math.min(0, state.delay) && seconds <= run.stops.at(-1).arrivalSeconds + state.delay))) {
+        speed = positionAlong(run, seconds - state.delay).speed;
+      }
+      send({ type: 'speed', train: state.train, speedKmh: Number.isFinite(speed) ? Number(speed.toFixed(1)) : null });
     },
     update(next, course) {
       const prior = state, wasSpatial = spatial;
@@ -42,6 +70,8 @@ function cueClock(send) {
       if (course) {
         points = course; sent = new Set();
         startS = points[0]?.s; endS = points.at(-1)?.s;
+        run = { stops: timetableStops(points) };
+        lastSpeedAt = -Infinity;
       }
       state = next; receivedAt = performance.now();
       if (!state.train) return;
@@ -62,9 +92,17 @@ function cueClock(send) {
       // A fresh GPS relocation is not a passage through every intervening cue.
       const relocated = spatial ? Math.abs(to - before) > 1 : prior?.delay !== state.delay;
       if (before === null || course || jumped || wasSpatial !== spatial || relocated) previous = to;
-      if (spatial && state.motion.speed === 0 && Number.isFinite(state.motion.stationS)) {
-        const arrival = points.find(point => point.s === state.motion.stationS && (point.type === 'station_arrival' || point.type === 'terminal_arrival'));
-        if (arrival) emit(arrival, 'timeline');
+      if (spatial) {
+        const motion = state.motion, position = motionAt(state.clock);
+        if (position.speed === 0 && (position.s === motion.stationS || position.s === motion.nextStopS)) {
+          const arrival = points.find(point => point.s === position.s && (point.type === 'station_arrival' || point.type === 'terminal_arrival'));
+          if (arrival) emit(arrival, 'timeline');
+        } else if (!course && !jumped && !motion.paused && motion.speed > 0 && Number.isFinite(motion.stationS) &&
+                   prior?.motion?.nextStopS === motion.stationS && motion.nextStopS !== motion.stationS) {
+          // A confirmed departure can move straight beyond the platform.
+          const departure = points.find(point => point.s === motion.stationS && point.type === 'station_departure');
+          if (departure) emit(departure, 'timeline');
+        }
       }
       advance(state.clock);
     },
@@ -100,20 +138,29 @@ export function performanceRelay(transport) {
       peer.once('close', () => viewers.delete(peer));
       return;
     }
-    if (host) return peer.close(4009, 'Operator already connected');
-    host = peer;
-    const sendCue = transport.performanceOutput();
-    const clock = cueClock(event => sendCue(event, error => {
-      if (error && peer.readyState === peer.OPEN) peer.send(JSON.stringify({ message: 'キュー送信エラー · ' + error.message }));
-    }));
-    const timer = setInterval(clock.tick, 25);
-    let destination;
+    const busy = () => peer.close(4009, 'Operator already connected');
+    if (host) return busy();
+    let clock, timer, destination;
     peer.on('message', raw => {
+      if (host && host !== peer) return busy();
       try {
         const { type, state, course } = JSON.parse(raw);
         if (type !== 'state' || state?.mode !== 'performance' || !Number.isFinite(state.clock) ||
             (state.train && ![state.epoch, state.delay, state.start].every(Number.isFinite)) ||
             (course !== undefined && !(Array.isArray(course) && course.every(validPoint)))) return peer.close(1008, 'Invalid state');
+        // A tab still loading (or suspended) must not reserve the operator
+        // connection while every iPad is waiting for its first snapshot.
+        if (!clock) {
+          const send = transport.performanceOutput();
+          clock = cueClock(event => send(event, error => {
+            if (error && peer.readyState === peer.OPEN) {
+              const label = event.type === 'speed' ? '速度送信エラー' : 'キュー送信エラー';
+              peer.send(JSON.stringify({ message: label + ' · ' + error.message }));
+            }
+          }));
+          host = peer;
+          timer = setInterval(clock.tick, 25);
+        }
         clock.update(state, course);
         latest = JSON.stringify({ type: 'state', at: Date.now(), state });
         broadcast(latest);
@@ -121,11 +168,13 @@ export function performanceRelay(transport) {
         const address = target.host ? target.host + ':' + target.port : '';
         if (destination !== address) {
           destination = address;
-          peer.send(JSON.stringify({ message: address ? 'キュー送信先 ' + address : 'キュー送信先未設定（/ommf/ で設定）' }));
+          const via = transport.performanceInterface ? '（' + transport.performanceInterface + ' 経由）' : '';
+          peer.send(JSON.stringify({ message: address ? 'キュー送信先 ' + address + via : 'キュー送信先未設定（/ommf/ で設定）' }));
         }
       } catch { peer.close(1008, 'Invalid state'); }
     });
     peer.once('close', () => {
+      if (host !== peer) return;
       clearInterval(timer);
       host = latest = undefined;
       broadcast('waiting');

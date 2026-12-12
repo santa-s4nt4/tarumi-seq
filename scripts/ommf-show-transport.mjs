@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { isIPv4 } from 'node:net';
 import { performance } from 'node:perf_hooks';
+import { interfaceUdp } from './interface-udp.mjs';
 
 function validateDestination({ host, port }) {
   if (typeof host !== 'string') throw new Error('送信先のIPv4アドレスを入力してください。');
@@ -28,6 +29,8 @@ const roundSeconds = seconds => Math.round(seconds * 1000) / 1000;
 export function createShowTransport({
   timeline, onState = () => {},
   destination = { host: process.env.OMMF_CUE_HOST ?? '', port: process.env.OMMF_CUE_PORT ?? 9000 },
+  performanceInterface = '',
+  wireShowCues = false,
   monotonicNow = () => performance.now(), wallNow = Date.now, schedule = scheduleTicks,
 }) {
   const { duration, offset, sideStart = 0 } = timeline;
@@ -39,10 +42,12 @@ export function createShowTransport({
     throw new Error('映像の再生区間外のキューがあります。');
   }
   const sessionId = randomUUID();
+  const wiredOutput = performanceInterface ? interfaceUdp(performanceInterface) : null;
   let target = validateDestination(destination);
   let status = 'stopped', runId = null, sequence = 0;
   let startedAt = 0, baseElapsed = 0, processed = -1, publishedAt = 0;
   let socket, cancelTick, closed = false, lastCue = null, sendError = null, lastDelivery = 0;
+  let lastPerformanceSpeed = null;
 
   function elapsed(now) {
     return baseElapsed + (status === 'playing' ? (now - startedAt) / 1000 : 0);
@@ -52,7 +57,7 @@ export function createShowTransport({
     const time = elapsed(monotonicNow()), lap = Math.floor(time / duration);
     return {
       sessionId, runId, status, position: time - lap * duration, at: wallNow(),
-      duration, offset, sideStart, loop: lap + 1, fadeSeconds: 1, destination: target, lastCue, sendError,
+      duration, offset, sideStart, loop: lap + 1, fadeSeconds: 1, destination: target, lastCue, sendError, lastPerformanceSpeed,
     };
   }
 
@@ -72,8 +77,9 @@ export function createShowTransport({
     };
   }
 
-  function sendPacket(packet, completed) {
+  function sendPacket(packet, completed, output) {
     if (!target.host) return;
+    if (output) return output.send(packet, target, completed);
     if (!socket) {
       socket = createSocket('udp4');
       socket.on('error', error => {
@@ -97,15 +103,24 @@ export function createShowTransport({
       const message = error?.message ?? null;
       if (message !== sendError) { sendError = message; publish(); }
     };
-    sendPacket(packet, completed);
+    sendPacket(packet, completed, wireShowCues ? wiredOutput : null);
   }
 
   function performanceOutput() {
     const id = randomUUID();
     let number = 0;
     return (event, completed) => {
-      const packet = packetFor(event, 1, event.origin, id, ++number, 0, 0);
-      sendPacket(packet, completed);
+      const speed = event.type === 'speed';
+      const packet = speed
+        ? { protocol: 'tarumi.performance.speed', version: 1, sessionId, runId: id,
+            type: 'speed', train: event.train, speedKmh: event.speedKmh, sentAt: wallNow() }
+        : packetFor(event, 1, event.origin, id, ++number, 0, 0);
+      const recipient = target;
+      const done = error => {
+        if (speed && !error && !closed && recipient === target) lastPerformanceSpeed = packet;
+        completed?.(error);
+      };
+      sendPacket(packet, done, wiredOutput);
     };
   }
 
@@ -162,7 +177,7 @@ export function createShowTransport({
         break;
       }
       case 'destination':
-        target = validateDestination(params); sendError = null;
+        target = validateDestination(params); sendError = null; lastPerformanceSpeed = null;
         break;
       default: throw new Error('未対応の展示操作です。');
     }
@@ -175,7 +190,8 @@ export function createShowTransport({
     closed = true;
     cancelTick?.();
     if (socket) socket.close();
+    wiredOutput?.close();
   }
 
-  return { state, command, close, performanceOutput };
+  return { state, command, close, performanceOutput, performanceInterface };
 }
