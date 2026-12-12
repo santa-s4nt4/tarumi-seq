@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import { isLoopbackRequest, phoneAddress } from './phone-network.mjs';
+import { loadEnv } from 'vite';
+import { isLoopbackRequest, performanceNetwork } from './phone-network.mjs';
 
 function usesServerIP(request) {
   const ip = request.socket.localAddress?.replace(/^::ffff:/, '');
@@ -21,6 +22,7 @@ export function ommfMirror({ port = 5173, openExhibit = openLocalExhibit } = {})
     apply: 'serve',
     configureServer({ config, httpServer, middlewares }) {
       if (!httpServer || config.server.port !== port || config.server.https) return;
+      const network = performanceNetwork(loadEnv(config.mode, config.envDir, ['PERFORMANCE_', 'TARUMI_PHONE_IP']));
 
       middlewares.use(async (request, response, next) => {
         const path = request.url.split('?')[0];
@@ -32,11 +34,15 @@ export function ommfMirror({ port = 5173, openExhibit = openLocalExhibit } = {})
         if (!['/ommf/mirror', '/ommf/mirror/', '/ommf/view/'].includes(path)) return next();
         const local = isLoopbackRequest(request);
         if (!local && !usesServerIP(request)) return next();
+        if (!network.acceptsViewer(request)) {
+          response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Macの有線LAN側のiPad閲覧リンクを開いてください。');
+          return;
+        }
         const host = path !== '/ommf/view/' && local;
         try {
           const file = resolve(config.root, 'dev/ommf', host ? 'host.html' : 'viewer.html');
           const html = await readFile(file, 'utf8');
-          const content = host ? html.replace('__LAN_IP__', phoneAddress() ?? '') : html;
+          const content = host ? html.replace('__LAN_IP__', network.viewerAddress() ?? '') : html;
           response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
           response.end(content);
         } catch (error) { next(error); }
@@ -150,7 +156,7 @@ export function ommfMirror({ port = 5173, openExhibit = openLocalExhibit } = {})
       function upgrade(request, socket, head) {
         const publishing = request.url === '/ommf/publish';
         if (!publishing && request.url !== '/ommf/subscribe') return;
-        const allowed = isLoopbackRequest(request) || (!publishing && usesServerIP(request));
+        const allowed = isLoopbackRequest(request) || (!publishing && usesServerIP(request) && network.acceptsViewer(request));
         if (!allowed || request.headers.origin !== 'http://' + request.headers.host) {
           socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
           return;

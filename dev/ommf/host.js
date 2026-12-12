@@ -18,7 +18,7 @@ if (ip) {
   image.src = qr.createDataURL(5, 20);
   image.hidden = false;
 } else {
-  address.textContent = 'PCをWi-Fiに接続して、このページを再読み込みしてください。';
+  address.textContent = 'PCの配信用LANの接続を確認し、このページを再読み込みしてください。';
 }
 
 let session;
