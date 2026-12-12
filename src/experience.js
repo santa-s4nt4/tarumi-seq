@@ -10,7 +10,7 @@ import { createCueCards } from './cue-cards.js';
 import { createRailProfile } from './rail-elevation.js';
 import { LiveTimetable } from './live-timetable.js';
 import { LivePrediction } from './live-prediction.js';
-import { activeServices, customPlan, nearestRun, serviceLabel } from './journey.js';
+import { activeServices, customPlan, nearestRun, serviceLabel, servesPerformanceRoute } from './journey.js';
 import { positionAlong, scheduledEventsAt, serviceTime } from './simulation.js';
 import { japanDate, serviceDayEpoch, serviceDayAt } from './timetable-reference.js';
 import { mapDuration, timelineDuration } from './menu-motion.js';
@@ -28,6 +28,10 @@ if (import.meta.env.DEV) {
   let bridge = window.__ommfSync;
   if (!bridge && window.parent !== window) {
     try { bridge = window.parent.__ommfReplica; } catch { /* Cross-origin embeds run independently. */ }
+    // An iPad left open across this upgrade can reconnect with the old outer
+    // page. Load the new display shell when its same-origin map comes back.
+    if (isPerformance && bridge?.role === 'viewer' && !('suspended' in bridge) &&
+        window.parent.location.pathname.replace(/\/$/, '') === '/performance/view') window.parent.location.reload();
   }
   if (isPerformance) ({ PerformanceRun, PERFORMANCE_GPS_LIMITS: performanceGpsLimits } = await import('../dev/ommf/performance-run.js'));
   if (isPerformance && !bridge) {
@@ -45,6 +49,7 @@ if (import.meta.env.DEV) {
 const replica = import.meta.env.DEV && exhibit?.viewer;
 document.title = `${route === 'home' ? '' : route.toUpperCase() + ' | '}樽見OTO鉄道`;
 document.body.className = `experience ${route}-experience`;
+if (isPerformance && replica) document.body.classList.add('performance-viewer');
 document.documentElement.dataset.theme = 'light';
 // The loading logo from index.html stays in place, so its drawing is not restarted.
 document.body.insertAdjacentHTML('afterbegin', `<main class="journey-workspace"><section class="map-panel" aria-label="樽見鉄道の路線地図">
@@ -104,7 +109,7 @@ showLabel();
 const countdown = createCueCountdown(panel);
 const queue = new CueQueue();
 let profile, map, fleet, timetable, railway, stations, selected, plan, timeline, menu, phone, gps, video;
-let performanceDirection = '', latestPhonePosition, lastSavedAt = -Infinity, lastControlsAt = -Infinity;
+let performanceDirection = '', latestPhonePosition, tentativeTrain, lastSavedAt = -Infinity, lastControlsAt = -Infinity;
 let time = 0, playing = false, resumeAfterMenu = false, view = 'normal', lastFrame, lastMap = -Infinity;
 let holdTerminal = false, menuHasTrain = false, menuTransitionDuration = 0;
 let selection, returnTimer, timelineMotion = 0, timelineAnimations = [], seekRevision = 0;
@@ -122,9 +127,9 @@ function tunnelTarget(target) {
 }
 const renderCueCards = createCueCards($('cue-list'));
 const renderCards = events => renderCueCards(events, {
-  title: event => isPerformance && event.arrived && performanceRun?.motion?.stationS === event.globalS ? event.name + '駅に到着'
+  title: event => event.stopped ? event.name + '駅に停車'
     : `${event.name}${event.type === 'station' ? '駅' : tunnelTarget(event.target)}まで`,
-  note: event => event.arrived ? '停車中' : !isCustom && selected?.delay ? `${Math.round(Math.abs(selected.delay))}秒${selected.delay < 0 ? '早め' : '遅れ'}` : '',
+  note: event => event.stopped ? '' : event.arrived ? '停車中' : !isCustom && selected?.delay ? `${Math.round(Math.abs(selected.delay))}秒${selected.delay < 0 ? '早め' : '遅れ'}` : '',
 });
 function navigate(route, params) {
   const target = new URL(base + route + '/', location.origin);
@@ -221,7 +226,8 @@ function setView(mode, share = true) {
 }
 function savePerformanceRun() {
   const state = { epoch: selected?.epoch, train: selected?.train.id, direction: performanceDirection, delay: selected?.delay, view, holdTerminal,
-    manualSince: performanceRun?.manualSince, motion: performanceRun?.motion, lastMovingSpeed: performanceRun?.lastMovingSpeed };
+    manualSince: performanceRun?.manualSince, motion: performanceRun?.motion,
+    gpsAnchor: performanceRun?.gpsAnchor };
   try { sessionStorage.setItem('performance-run', JSON.stringify(state)); } catch { /* storage optional */ }
   lastSavedAt = performance.now();
 }
@@ -232,13 +238,17 @@ function publishView({ gpsUpdate = false } = {}) {
 }
 function resetPosition() {
   map.reset(); queue.reset(); countdown.update(null); lastMap = lastControlsAt = -Infinity;
+  player?.update(performanceRun, clock());
 }
-function selectTrain(run, share = true) {
+function selectTrain(run, share = true, trackedRun) {
+  tentativeTrain = null;
   selected = run; holdTerminal = false;
   run?.clearFixes();
-  if (run) gps?.setDirection(run.train.direction);
-  else gps?.reset();
-  if (isPerformance) performanceRun = run ? new PerformanceRun(run) : null;
+  if (!trackedRun) {
+    if (run) gps?.setDirection(run.train.direction);
+    else gps?.reset();
+  }
+  if (isPerformance) performanceRun = trackedRun ?? (run ? new PerformanceRun(run) : null);
   resetPosition();
   if (performanceHost) {
     performanceHost.course = performanceRun?.points ?? [];
@@ -272,28 +282,40 @@ function acceptFix(position) {
   position = { ...position, timestamp: now - (received - position.timestamp) };
   if (!selected) {
     const match = nearestRun(directionRuns(active), profile, position, now, performanceGpsLimits);
-    if (match) selectTrain(match, false);
+    if (match && position.coords.accuracy > performanceGpsLimits.singleFixAccuracy) {
+      if (tentativeTrain?.run !== match) {
+        tentativeTrain = new PerformanceRun(match);
+        gps.setDirection(match.train.direction);
+      }
+    } else if (match) selectTrain(match, false);
+    else tentativeTrain = null;
   }
-  if (!performanceRun) return { message: 'GPS受信中 · 乗車列車を選んでください', notice: '列車未特定' };
-  if (position.timestamp <= (performanceRun.manualSince ?? -Infinity)) {
-    return { message: '手動操作後のGPS測位を待っています', notice: 'GPS更新待ち' };
+  const course = performanceRun ?? tentativeTrain;
+  if (!course) return { message: 'GPS受信中 · 乗車列車を選んでください', notice: '列車未特定', decision: 'unselected' };
+  if (position.timestamp <= (course.manualSince ?? -Infinity)) {
+    return { message: '手動操作後のGPS測位を待っています', notice: 'GPS更新待ち', decision: 'manual' };
   }
-  const motion = performanceRun.motion;
-  const heldStationS = motion?.speed === 0 && !motion.paused ? motion.stationS : undefined;
-  if (!gps.accept(position, now, { ...performanceGpsLimits, heldStationS })) {
+  const heldStationS = course.heldStationS(course.positionAt(now));
+  const recovering = course.gpsLost(now);
+  const fix = gps.projectFix(position, now, { ...performanceGpsLimits, heldStationS,
+    reacquireAfterSeconds: recovering ? 0 : performanceGpsLimits.reacquireAfterSeconds });
+  if (!fix) {
+    course.rejectFix(position.timestamp);
     const notice = gps.status === 'accuracy' ? 'GPS精度不足' : gps.status === 'off-route' ? '路線外' : 'GPS確認中';
-    return { message: 'GPSを補正に使用できません · 次の測位を待っています', notice };
+    return { message: 'GPSを補正に使用できません · ' + notice, notice, decision: gps.status === 'tracking' ? 'confirming' : gps.status };
   }
-  const fix = gps.fix;
-  if ((fix.s < performanceRun.minS - fix.accuracy || fix.s > performanceRun.maxS + fix.accuracy) && !performanceRun.stoppedStation(fix)) {
-    gps.reset();
-    return { message: '選択列車の運行区間外の測位です', notice: '区間外' };
+  if ((fix.measuredS < course.minS - fix.accuracy || fix.measuredS > course.maxS + fix.accuracy) && !course.platformAt(fix.measuredS)) {
+    course.rejectFix(position.timestamp);
+    return { message: '選択列車の運行区間外の測位です', notice: '区間外', decision: 'outside' };
   }
-  if (performanceRun.track(fix, now)) {
-    holdTerminal = false;
-    publishView({ gpsUpdate: true });
-  }
-  return { message: performanceRun.motion?.paused ? 'スマホGPS受信中 · 一時停止中' : 'スマホGPS受信中' };
+  if (!course.track(fix, now)) return { message: '次のGPS測位を待っています', notice: 'GPS確認中', decision: 'confirming' };
+  if (course === tentativeTrain) selectTrain(course.run, false, course);
+  gps.commitFix(course.latestFix, recovering, 15000);
+  holdTerminal = false;
+  publishView({ gpsUpdate: true });
+  const assisted = fix.accuracy > performanceGpsLimits.singleFixAccuracy;
+  return { message: (assisted ? 'GPS・ダイヤ補正中' : 'スマホGPS受信中') + ' · 測位精度 ±' + Math.round(fix.accuracy) + ' m' + (performanceRun.motion?.paused ? ' · 一時停止中' : ''),
+    decision: performanceRun.motion?.paused ? 'paused' : assisted ? 'assisted' : 'applied' };
 }
 function finishCorrection(changed) {
   if (!changed) return;
@@ -350,7 +372,7 @@ function render(frame) {
   }
   const overview = isMenuOpen() || !prediction;
   // A late-joining display uses the same remaining running times at a platform.
-  if (isPerformance && performanceRun?.motion?.stationS == null && prediction?.next.station?.arrived) {
+  if (isPerformance && !performanceRun?.motion && prediction?.next.station?.arrived) {
     const stop = prediction.next.station;
     for (const event of prediction.upcoming) event.etaSeconds = Math.max(0, event.t - (stop.departureT ?? stop.t));
   }
@@ -378,14 +400,14 @@ function render(frame) {
       const motion = performanceRun?.motion;
       let source = 'ダイヤ';
       if (motion) {
-        source = performanceRun.hasFreshGps(now) ? (motion.estimatedSpeed ? 'GPS・速度推定' : 'GPS') : '位置推定';
+        source = performanceRun.hasFreshGps(now) ? (motion.assisted ? 'GPS・ダイヤ補正' : motion.estimatedSpeed ? 'GPS・速度推定' : 'GPS') : '位置推定';
         if (motion.paused) source = '一時停止';
       }
       text($('journey-position-source'), source);
     }
     text($('journey-speed'), prediction.position.speedKmh?.toFixed(1) ?? '—'); text($('journey-clock'), serviceTime(seconds, true));
   }
-  const countdownEvent = visibleEvents.find(event => event.type === 'tunnel');
+  const countdownEvent = prediction?.next.station?.stopped ? null : visibleEvents.find(event => event.type === 'tunnel');
   if (!overview && !isCustom && countdownEvent?.etaSeconds > 0 && countdownEvent.etaSeconds <= 10) {
     selected.lastCountdownTime = Math.max(selected.lastCountdownTime, countdownEvent.t);
   }
@@ -403,6 +425,7 @@ function render(frame) {
       const [longitude, latitude] = profile.coordinateAt(p.s); return { run, longitude, latitude };
     });
     map.update(prediction, trains); lastMap = frame;
+    if (import.meta.env.DEV && isPerformance && replica) exhibit.didRender();
   }
   if (import.meta.env.DEV && exhibit && !replica) exhibit.sample(frame);
 }
@@ -413,10 +436,14 @@ try {
   }));
   [timetable, railway, stations] = data;
   stations = stations.stations;
-  profile = createRailProfile(railway); fleet = new LiveTimetable(timetable, railway, stations); fleet.at(clock());
+  profile = createRailProfile(railway);
+  fleet = new LiveTimetable(timetable, railway, stations, isPerformance ? servesPerformanceRoute : undefined);
+  fleet.at(clock());
   gps = new LivePrediction(railway, stations);
   const mappedStations = railway.stations.map(station => ({ ...station, ...stations.find(item => item.order === station.order) }));
-  map = createJourneyMap({ profile, stations: mappedStations, river: data[3].front.river,
+  const relayMapboxUrl = import.meta.env.DEV && isPerformance && replica
+    ? (await import('../dev/ommf/mapbox-relay.js')).useViewerMapboxRelay() : undefined;
+  map = createJourneyMap({ profile, stations: mappedStations, keepCachedMap: isPerformance, relayMapboxUrl, firstOverviewStation: isPerformance ? 1 : 9, river: data[3].front.river,
     onSelect(run) { if (!isPerformance) menu.open('live', { trainId:run.train.id,day:serviceDayAt(clock()) }); else if (performanceHost) selectTrain(run); } });
   menu = createModeMenu({ timetable, stations, now: clock, dismissible: route !== 'home',
     onLive(train) { navigate('live', { train: train.id }); }, onCustom(selection) { navigate('custom', { train: selection.trainId, day: selection.day }); },
@@ -443,7 +470,7 @@ try {
       import('./performance-player.js'), import('./performance-link.js'),
     ]);
     player = createPerformancePlayer({ runs: fleet.runs, onPair: () => phone.open(),
-      onJump: step => finishCorrection(performanceRun?.jump(step, clock())),
+      onJump: (step, point) => finishCorrection(performanceRun?.jump(step, clock(), point)),
       onNudge: step => finishCorrection(performanceRun?.nudge(step, clock())),
       onPlayback: togglePerformancePlayback,
       onTrain: id => selectTrain(fleet.runs.find(run => run.train.id === id)) });
@@ -461,8 +488,7 @@ try {
       if (saved?.train === run.train.id && saved.epoch === run.epoch) {
         run.delay = saved.delay; holdTerminal = Boolean(saved.holdTerminal);
         performanceRun.manualSince = saved.manualSince;
-        performanceRun.lastMovingSpeed = saved.lastMovingSpeed;
-        if (Number.isFinite(saved.motion?.at)) performanceRun.motion = saved.motion;
+        if (Number.isFinite(saved.motion?.at)) performanceRun.restoreMotion(saved.motion, saved.gpsAnchor);
         setView(saved.view, false);
       }
     }

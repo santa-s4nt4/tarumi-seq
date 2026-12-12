@@ -3,6 +3,7 @@
 /* The map credits stay at the page bottom, on either side of the transport. */
 .experience :is(.mapboxgl-ctrl-bottom-left,.mapboxgl-ctrl-bottom-right,.line-attribution) { z-index:6; }
 .experience .map-panel { position:relative; height:100%; min-height:0; border:0; overflow:hidden; background:var(--map-ground); }
+.performance-viewer :is(#journey-menu,.journey-views,#reload-data) { display:none; }
 .experience :is(h2,strong,button,select) { font-weight:400; }
 .experience #map { position:absolute; inset:0; }
 /* Clip and recenter one drawing buffer while the timeline slides. Resizing a
