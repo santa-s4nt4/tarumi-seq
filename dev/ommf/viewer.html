@@ -16,6 +16,7 @@
     /* Keep the warm map's viewport size when the streamed video covers it. */
     #replica[hidden] { display: block; visibility: hidden; }
     p, button { position: relative; z-index: 1; padding: 1em; text-align: center; }
+    body:has(#replica) #status { background: #161616ed; border-radius: 6px; }
     button { font: inherit; }
   </style>
 </head>
@@ -23,6 +24,9 @@
   <p id="status" role="status">PCに接続しています…</p>
   <button id="play" type="button" hidden>展示映像を再生</button>
   <video id="screen" aria-label="樽見OTO鉄道の展示画面" muted autoplay playsinline disableremoteplayback hidden></video>
-  <script type="module" src="/dev/ommf/viewer.js"></script>
+  <script type="module">
+    if (location.pathname.replace(/\/$/, '') === '/performance/view') await import('/dev/ommf/performance-viewer.js');
+    else await import('/dev/ommf/viewer.js');
+  </script>
 </body>
 </html>

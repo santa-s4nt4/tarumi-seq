@@ -1,12 +1,19 @@
 // The journey bridge publishes the same clock anchors used by the exhibit.
 export function createPerformanceHost(onStatus) {
-  let socket, retry, lastCourse;
-  const bridge = { role: 'host', course: [], publish };
+  let socket, retry, lastCourse, readSnapshot;
+  const bridge = {
+    role: 'host', course: [], publish,
+    start(read) { readSnapshot = read; connect(); },
+  };
   function connect() {
-    if (socket) return;
+    if (!readSnapshot || socket) return;
     const peer = new WebSocket('ws://' + location.host + '/performance/publish');
     socket = peer;
-    peer.onopen = () => { lastCourse = undefined; };
+    peer.onopen = () => {
+      if (socket !== peer) return;
+      lastCourse = undefined;
+      publish(readSnapshot());
+    };
     peer.onmessage = ({ data }) => onStatus(JSON.parse(data).message);
     peer.onclose = ({ code }) => {
       if (socket !== peer) return;
@@ -23,6 +30,5 @@ export function createPerformanceHost(onStatus) {
   }
   window.addEventListener('pagehide', () => { clearTimeout(retry); const peer = socket; socket = undefined; peer?.close(); });
   window.addEventListener('pageshow', connect);
-  connect();
   return bridge;
 }
