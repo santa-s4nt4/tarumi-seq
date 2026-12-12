@@ -33,7 +33,7 @@ export function trainMarkerButton(run, onSelect) {
 
 // A local, north-up map. The complete line and train selection are available
 // immediately, including on devices that cannot load the terrain map.
-export function createLineMap(container, profile, stations, river, onSelect) {
+export function createLineMap(container, profile, stations, river, onSelect, firstOverviewStation = 9) {
   const svg = svgElement('svg', { 'aria-hidden': 'true' }, container);
   const paths = svgElement('g', {}, svg);
   function line(coords, className) {
@@ -47,12 +47,12 @@ export function createLineMap(container, profile, stations, river, onSelect) {
   line(profile.railway.coordinates, 'line-track');
   for (const bridge of profile.railway.bridges ?? []) line(profile.section(bridge.start, bridge.end), 'line-bridge');
   for (const tunnel of profile.railway.tunnels ?? []) line(profile.section(tunnel.start, tunnel.end), 'line-tunnel');
-  const first = stations.find(station => station.order === 9), last = stations.find(station => station.order === 19);
+  const first = stations.find(station => station.order === firstOverviewStation), last = stations.find(station => station.order === 19);
   const section = profile.section(first.s, last.s);
   line(river, 'line-overview-river');
   line(section, 'line-overview-track');
   const labels = stations.map(station => {
-    const group = svgElement('g', { 'data-station': station.order, class: station.order === 9 || station.order === 19 ? 'section-endpoint' : '' }, svg);
+    const group = svgElement('g', { 'data-station': station.order, class: station.order === firstOverviewStation || station.order === 19 ? 'section-endpoint' : '' }, svg);
     svgElement('circle', { r: 3 }, group);
     const tick = svgElement('rect', { class: 'line-station-tick' }, group);
     const label = svgElement('text', { x: 8, y: 4 }, group);
@@ -111,7 +111,7 @@ export function createLineMap(container, profile, stations, river, onSelect) {
       return { x: pointX - button.offsetWidth / 2, y: pointY - button.offsetHeight / 2,
         width: button.offsetWidth, height: button.offsetHeight };
     }) : [];
-    const placements = overview ? placeOverviewLabels(labels.filter(station => station.order >= 9).map(station => {
+    const placements = overview ? placeOverviewLabels(labels.filter(station => station.order >= firstOverviewStation).map(station => {
       if (!labelSizes.has(station)) {
         const box = station.label.getBBox();
         const gap = station.tick.getBBox().width / 2 + 6;
@@ -123,7 +123,7 @@ export function createLineMap(container, profile, stations, river, onSelect) {
     }), trainScreens, rightEdge) : [];
     let previousY = Infinity;
     for (const { group, label, order, point: [x, y] } of labels) {
-      group.style.display = overview && order < 9 ? 'none' : '';
+      group.style.display = overview && order < firstOverviewStation ? 'none' : '';
       const py = top - y * scale;
       group.style.transform = `translate(${left + x * scale}px, ${py}px)`;
       const placement = placements.find(label => label.order === order);

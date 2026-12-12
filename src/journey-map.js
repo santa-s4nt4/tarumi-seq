@@ -7,15 +7,16 @@ import { fadeMapTheme } from './theme.js';
 import { overviewPadding, overviewRightEdge, easeCamera } from './menu-motion.js';
 import { placeOverviewLabels } from './overview-labels.js';
 import { turnTowards } from './camera.js';
+import { createMapTileCoverage } from './map-tile-coverage.js';
 
 const collection = features => ({ type: 'FeatureCollection', features: features.filter(Boolean) });
-export function createJourneyMap({ profile, stations, river, onSelect, onError = () => {} }) {
+export function createJourneyMap({ profile, stations, river, onSelect, firstOverviewStation = 9, keepCachedMap = false, relayMapboxUrl, onError = () => {} }) {
   const fallback = document.getElementById('line-map');
-  const line = createLineMap(fallback, profile, stations, river, onSelect);
+  const line = createLineMap(fallback, profile, stations, river, onSelect, firstOverviewStation);
   const camera = new JourneyCamera();
   const phoneLayout = matchMedia('(max-width:760px), (pointer:coarse) and (max-width:1024px)');
   const progressAt = createLineProgress(profile), mapElement = document.getElementById('map');
-  const first = stations.find(station => station.order === 9), last = stations.find(station => station.order === 19);
+  const first = stations.find(station => station.order === firstOverviewStation), last = stations.find(station => station.order === 19);
   const section = profile.section(first.s, last.s);
   let map, ready = false, overview = true, latest, dark = false, previousTime, marker, lastS, lastTheme;
   let paintedS, lastPaintAt = -Infinity, lastStations = -Infinity, mapHeight = 1, visibleHeight = 1, lastDirection;
@@ -24,7 +25,12 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
   document.fonts.ready.then(() => labelSizes.clear());
   const stationMarkers = [], tunnelMarkers = [], trainMarkers = new Map();
   let fleet = [], layoutKey, returning;
-  let networkFailed = !navigator.onLine, receivedTile = false, nextTerrainCheck = 0;
+  // An iPad on the exhibition LAN can reach the Mac even when iPadOS reports no internet.
+  const canRequestMap = () => Boolean(relayMapboxUrl) || navigator.onLine;
+  let networkFailed = !canRequestMap(), receivedTile = false, nextTerrainCheck = 0;
+  const coverage = keepCachedMap && typeof WeakRef === 'function' ? createMapTileCoverage() : null;
+  const retryMap = Boolean(coverage || relayMapboxUrl);
+  let checkAfter = 0, missingSince, retryMissingMap;
   function drawLineMap() {
     const focus = !overview && latest ? { ...latest.position, run: fleet[0]?.run } : null;
     line.update(fleet, focus, camera.mode);
@@ -35,6 +41,28 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
     if (fallback.hidden) {
       fallback.hidden = false;
       drawLineMap();
+    }
+  }
+  function networkProblem() {
+    if (!coverage || !ready) { useLineMap(); return; }
+    networkFailed = true;
+    receivedTile = false;
+  }
+  function checkCoverage(now) {
+    if (!coverage || !networkFailed || !ready || now < checkAfter) return;
+    checkAfter = now + 250;
+    const focus = !overview && latest ? profile.coordinateAt(latest.position.s) : map.getCenter();
+    const point = mapboxgl.MercatorCoordinate.fromLngLat(focus);
+    if (coverage.covers(point, map.getZoom()) && (overview || Number.isFinite(map.queryTerrainElevation(focus)))) {
+      missingSince = undefined;
+      if (!fallback.hidden) {
+        fallback.hidden = true;
+        lastS = paintedS = undefined;
+        showFleet();
+      }
+    } else {
+      missingSince ??= now;
+      if (now - missingSince >= 1000 && fallback.hidden) useLineMap();
     }
   }
   function fit(duration = 0) {
@@ -79,7 +107,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
     map.setLayoutProperty('overview-route', 'visibility', overview ? 'visible' : 'none');
     map.setLayoutProperty('overview-river', 'visibility', overview ? 'visible' : 'none');
     for (const station of stationMarkers) {
-      station.marker.getElement().hidden = overview && station.order < 9;
+      station.marker.getElement().hidden = overview && station.order < firstOverviewStation;
       if (overview) { station.marker.setAltitude(0); heights.delete(station.marker); }
       else station.marker.setOffset([-14, 0]);
     }
@@ -90,11 +118,14 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
   function animate(now) {
     requestAnimationFrame(animate);
     const elapsed = previousTime ? Math.min(80, now - previousTime) : 16; previousTime = now;
-    if (!ready || overview || !latest || document.hidden) return;
+    if (retryMap && networkFailed && !fallback.hidden && !document.hidden && canRequestMap()) retryMissingMap?.(now);
+    if (!ready || document.hidden) return;
+    checkCoverage(now);
+    if (overview || !latest) return;
     if (!fallback.hidden) {
       // Give the terrain map an occasional new viewport to fetch on a LAN
       // that stays connected while its internet uplink is down.
-      if (!navigator.onLine || now < nextTerrainCheck) return;
+      if ((!coverage && !canRequestMap()) || now < nextTerrainCheck) return;
       nextTerrainCheck = now + 2000;
     }
     const p = latest.position;
@@ -196,7 +227,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
       trainScreens.push({ x: point.x - button.offsetWidth / 2, y: point.y - button.offsetHeight / 2, width: button.offsetWidth, height: button.offsetHeight });
     }
     const rightEdge = overviewRightEdge(mapElement.clientWidth);
-    const labels = placeOverviewLabels(stationMarkers.filter(station => station.order >= 9).map(station => {
+    const labels = placeOverviewLabels(stationMarkers.filter(station => station.order >= firstOverviewStation).map(station => {
       const element = station.marker.getElement(), point = map.project(profile.coordinateAt(station.s));
       if (!labelSizes.has(station)) {
         const name = element.querySelector('.station-marker-name');
@@ -212,10 +243,23 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
     if (!accessToken) throw new Error('地図のアクセストークンが未設定です');
     const style = 'mapbox://styles/mapbox/standard';
     const config = { basemap: { theme: 'monochrome', show3dObjects: false, showPlaceLabels: false, showPointOfInterestLabels: false, showTransitLabels: false, showRoadLabels: false } };
+    let probeUrl, checking = false, retryAt = 0, retryDelay = 2500;
     map = new mapboxgl.Map({ container: 'map', accessToken, center: [136.64, 35.5], zoom: 10, projection: 'mercator', interactive: false, maxPitch: 80,
+      ...(coverage ? { minTileCacheSize: 48 } : {}),
+      ...(retryMap ? { transformRequest(url, type) {
+        const target = relayMapboxUrl ? relayMapboxUrl(url) : url;
+        if (url.startsWith('https://') && (type === 'Tile' || (!probeUrl && (type === 'Style' || type === 'Source')))) probeUrl = target;
+        return { url: target };
+      } } : {}),
       style, config, attributionControl: { compact: true, customAttribution: '路線・駅・河川 © OpenStreetMap contributors · 駅周辺標高: 国土地理院の標高データを加工' } });
-    map.on('load', () => {
-      ready = true; fallback.hidden = navigator.onLine && !networkFailed; mapHeight = map.getCanvas().clientHeight;
+    function installLayers() {
+      marker?.remove();
+      for (const item of stationMarkers.splice(0)) item.marker.remove();
+      for (const item of tunnelMarkers.splice(0)) item.marker.remove();
+      for (const item of trainMarkers.values()) item.remove();
+      trainMarkers.clear();
+      lastS = paintedS = lastDirection = undefined;
+      ready = true; fallback.hidden = canRequestMap() && !networkFailed; mapHeight = map.getCanvas().clientHeight;
       map.addSource('dem', { type: 'raster-dem', url: 'mapbox://mapbox.mapbox-terrain-dem-v1', tileSize: 512, maxzoom: 14 });
       // Use metres consistently for terrain, rail/bridge lines and the camera.
       map.setTerrain({ source: 'dem', exaggeration: 1 });
@@ -251,7 +295,7 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
       for (const station of stations) {
         const element = document.createElement('div'); element.className = 'station-marker';
         element.dataset.station = station.order;
-        element.classList.toggle('section-endpoint', station.order === 9 || station.order === 19);
+        element.classList.toggle('section-endpoint', station.order === firstOverviewStation || station.order === 19);
         const tick = document.createElement('span'); tick.className = 'station-tick'; tick.setAttribute('aria-hidden', 'true');
         const label = document.createElement('span'); label.className = 'station-marker-name'; label.textContent = station.name;
         const roman = document.createElement('small'); roman.className = 'station-romaji'; roman.textContent = station.romaji;
@@ -289,7 +333,28 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
           }
         } });
       overviewLayers(); if (overview) fit(); showFleet();
-    });
+    }
+    map.once('load', installLayers);
+    // A parked camera need not request another tile after a failed request.
+    // Keep its cache intact during an outage. Retry the style only once the
+    // actual Mapbox endpoint answers and the current view still needs data.
+    retryMissingMap = async now => {
+      if (!retryAt) retryAt = now + retryDelay;
+      if (!probeUrl || checking || now < retryAt) return;
+      checking = true;
+      retryAt = now + retryDelay;
+      retryDelay = Math.min(15000, retryDelay * 2);
+      try {
+        const response = await fetch(probeUrl, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(3000) });
+        if (!response.ok || fallback.hidden || !canRequestMap()) return;
+        if (ready) {
+          ready = false;
+          map.once('style.load', installLayers);
+        }
+        map.setStyle(style, { config, diff: false });
+      } catch { /* Keep rendering the local line map and retry with backoff. */ }
+      finally { checking = false; }
+    };
     // DEM detail changes during rendering, independently of the train clock.
     // Keep each visible portal at the same sea-level height as its tunnel line.
     map.on('render', () => {
@@ -297,22 +362,35 @@ export function createJourneyMap({ profile, stations, river, onSelect, onError =
       for (const portal of tunnelMarkers) if (!portal.marker.getElement().hidden) altitude(portal.marker, portal.s);
     });
     map.on('error', ({ error, tile }) => {
-      if (!ready || !navigator.onLine || tile || error?.status === 0 || error?.status >= 500 ||
+      if (!ready || !canRequestMap() || tile || error?.status === 0 || error?.status >= 500 ||
           /network|fetch|load failed|connection|internet/i.test(error?.message)) {
-        useLineMap();
+        networkProblem();
         onError();
       }
     });
-    window.addEventListener('offline', useLineMap);
+    window.addEventListener('offline', networkProblem);
     window.addEventListener('online', () => {
-      if (!ready) map.setStyle(style, { config, diff: false });
+      if (retryMap) {
+        retryDelay = 2500;
+        retryAt = performance.now() + 500;
+        map.triggerRepaint();
+      } else if (!ready) map.setStyle(style, { config, diff: false });
       else map.triggerRepaint();
     });
-    map.on('sourcedata', ({ source, sourceDataType, tile }) => {
-      if (networkFailed && navigator.onLine && source && source.type !== 'geojson' && sourceDataType !== 'error' && tile?.state === 'loaded') receivedTile = true;
+    map.on('sourcedata', event => {
+      coverage?.observe(event);
+      const { source, sourceDataType, tile } = event;
+      if (networkFailed && canRequestMap() && source && source.type !== 'geojson' && sourceDataType !== 'error' && tile?.state === 'loaded') receivedTile = true;
     });
     map.on('idle', () => {
-      if (!ready || !networkFailed || !receivedTile || !navigator.onLine || !map.areTilesLoaded()) return;
+      if (!ready || !networkFailed || !receivedTile || !canRequestMap() || !map.areTilesLoaded()) return;
+      if (coverage) {
+        // An errored tile also counts as "loaded" for areTilesLoaded().
+        // Let the focal area's actual coverage decide when to leave the line map.
+        if (!fallback.hidden || missingSince !== undefined) return;
+        retryDelay = 2500;
+        retryAt = 0;
+      }
       networkFailed = false;
       fallback.hidden = true;
       camera.reset();

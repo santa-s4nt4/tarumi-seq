@@ -2,9 +2,11 @@ import { createReadStream, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import { isLoopbackRequest, phoneAddress } from './phone-network.mjs';
+import { loadEnv } from 'vite';
+import { isLoopbackRequest, performanceNetwork } from './phone-network.mjs';
 import { createShowTransport } from './ommf-show-transport.mjs';
 import { performanceRelay } from './performance-relay.mjs';
+import { performanceMapbox } from './performance-mapbox.mjs';
 import { readMp4Duration } from './ommf-mp4-duration.mjs';
 import { buildShowTimeline } from '../dev/ommf/show-timeline.js';
 
@@ -67,6 +69,9 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
     configureServer({ config, httpServer, middlewares }) {
       if (!httpServer || config.server.https) return;
       const { root } = config;
+      const env = loadEnv(config.mode ?? 'development', config.envDir ?? root, ['OMMF_CUE_', 'PERFORMANCE_', 'TARUMI_PHONE_IP']);
+      const network = performanceNetwork(env);
+      middlewares.use(performanceMapbox(network));
       const relay = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
       const peers = new Map();
       let program, transport, performanceConnect, loading, closing = false;
@@ -91,7 +96,12 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
         loading ??= loadProgram(root).then(data => {
           if (closing) throw new Error('展示サーバーを終了しています。');
           program = data;
-          transport = createTransport({ timeline: data.timeline, onState: broadcast });
+          transport = createTransport({
+            timeline: data.timeline, onState: broadcast,
+            destination: { host: env.OMMF_CUE_HOST ?? '', port: env.OMMF_CUE_PORT ?? 9000 },
+            performanceInterface: network.lanDevice,
+            wireShowCues: Boolean(env.PERFORMANCE_LAN_INTERFACE?.trim()),
+          });
           performanceConnect = performanceRelay(transport);
         }).catch(error => { loading = undefined; throw error; });
         return loading;
@@ -102,6 +112,10 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
         const role = Object.keys(media).find(key => media[key] === path);
         if (!views.has(path) && path !== '/ommf' && path !== '/performance/view' && path !== '/ommf-show/data' && !role) return next();
         if (!['GET', 'HEAD'].includes(request.method)) { response.writeHead(405, { Allow: 'GET, HEAD' }).end(); return; }
+        if (path === '/performance/view' && !network.acceptsViewer(request)) {
+          response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Macの有線LAN側のiPad閲覧リンクを開いてください。');
+          return;
+        }
         try {
           if (role) { await sendMovie(request, response, join(root, 'mov', filenames[role])); return; }
           if (path === '/ommf' && !isLoopbackRequest(request)) {
@@ -111,7 +125,7 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
           const headers = { 'Cache-Control': 'no-store' };
           if (path === '/ommf-show/data') {
             await prepare();
-            const ip = phoneAddress();
+            const ip = network.lanAddress();
             const lanOrigin = ip ? 'http://' + ip + ':' + request.socket.localPort : null;
             response.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
             response.end(JSON.stringify({ ...program, lanOrigin, media, mediaAvailable: mediaAvailable(root) }));
@@ -153,7 +167,8 @@ export function ommfShow({ createTransport = createShowTransport } = {}) {
         const publishing = request.url === '/performance/publish';
         const performanceSocket = publishing || request.url === '/performance/subscribe';
         if (!performanceSocket && request.url !== '/ommf-show/ws') return;
-        if ((publishing && !isLoopbackRequest(request)) || request.headers.origin !== 'http://' + request.headers.host) {
+        if ((publishing && !isLoopbackRequest(request)) || (performanceSocket && !publishing && !network.acceptsViewer(request)) ||
+            request.headers.origin !== 'http://' + request.headers.host) {
           socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
         }
         prepare().then(() => {
